@@ -1,0 +1,36 @@
+# Environment variables (JANGAN commit secret)
+.env
+.env.*
+!.env.example
+
+# Binaries & build artifacts
+bin/
+dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# Go workspace & vendor
+go.work
+go.work.sum
+vendor/
+
+# IDE & editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Logs & temporary files
+*.log
+tmp/
