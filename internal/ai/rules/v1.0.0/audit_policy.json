@@ -1,0 +1,15 @@
+{
+  "rule_version": "v1.0.0",
+  "anomaly_risk_threshold": 70,
+  "require_transaction_id_citation": true,
+  "allowed_severities": ["low", "medium", "high", "critical"],
+  "allowed_categories": [
+    "duplicate_entry",
+    "outlier_amount",
+    "unusual_timing",
+    "reconciliation_mismatch",
+    "approval_anomaly",
+    "cash_crunch_risk"
+  ],
+  "max_findings_per_run": 50
+}

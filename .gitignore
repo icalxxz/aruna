@@ -2,6 +2,11 @@
 .env
 .env.*
 !.env.example
+secrets/
+
+# Supabase CLI local temp state
+supabase/.temp/
+supabase/.branches/
 
 # Binaries & build artifacts
 bin/

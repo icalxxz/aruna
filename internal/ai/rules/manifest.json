@@ -1,0 +1,11 @@
+{
+  "active_version": "v1.0.0",
+  "effective_date": "2026-12-20",
+  "description": "Initial modular AI grounding rules for aruna.org Auditor & 1Q Forecaster",
+  "files": [
+    "system_rules.md",
+    "audit_policy.json",
+    "forecast_policy.json",
+    "response_schema.json"
+  ]
+}

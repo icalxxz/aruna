@@ -1,0 +1,241 @@
+package services
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"backend/internal/models"
+	"backend/internal/utils"
+)
+
+// JournalRepository abstracts PostgreSQL ledger persistence so dual-approval
+// and reversal rules remain testable without a live database.
+type JournalRepository interface {
+	GetJournalByID(ctx context.Context, companyID, journalID string) (*models.JournalEntry, error)
+	ListJournals(ctx context.Context, companyID string) ([]models.JournalEntry, error)
+	CreateJournal(ctx context.Context, entry *models.JournalEntry) error
+	UpdateJournalStatus(ctx context.Context, companyID, journalID string, status models.JournalStatus, reason string) error
+	UpsertApproval(ctx context.Context, approval models.JournalApproval) error
+	ListApprovals(ctx context.Context, companyID, journalID string) ([]models.JournalApproval, error)
+}
+
+// JournalService enforces double-entry balance, dual-approval (admin + supervisor),
+// supervisor veto, and reversal-based corrections for posted journals.
+type JournalService struct {
+	repo JournalRepository
+}
+
+// NewJournalService constructs a JournalService.
+func NewJournalService(repo JournalRepository) *JournalService {
+	return &JournalService{repo: repo}
+}
+
+// ValidateBalancedLines verifies >= 2 lines, single-sided debit/credit, and total debit == total credit > 0.
+func ValidateBalancedLines(lines []models.JournalLine) (utils.Money, utils.Money, error) {
+	if len(lines) < 2 {
+		return 0, 0, fmt.Errorf("journal must have at least 2 lines")
+	}
+	var totalDebit, totalCredit utils.Money
+	for i, l := range lines {
+		if l.Debit < 0 || l.Credit < 0 {
+			return 0, 0, fmt.Errorf("line[%d] debit/credit cannot be negative", i)
+		}
+		if (l.Debit > 0 && l.Credit > 0) || (l.Debit == 0 && l.Credit == 0) {
+			return 0, 0, fmt.Errorf("line[%d] must have either positive debit or positive credit", i)
+		}
+		totalDebit += l.Debit
+		totalCredit += l.Credit
+	}
+	if !utils.IsBalanced(totalDebit, totalCredit) {
+		return totalDebit, totalCredit, fmt.Errorf("journal is unbalanced: debit=%s credit=%s",
+			totalDebit.String(), totalCredit.String())
+	}
+	return totalDebit, totalCredit, nil
+}
+
+// List returns journals scoped to companyID.
+func (s *JournalService) List(ctx context.Context, companyID string) ([]models.JournalEntry, error) {
+	if s == nil || s.repo == nil {
+		return nil, fmt.Errorf("journal repository not configured")
+	}
+	return s.repo.ListJournals(ctx, companyID)
+}
+
+// CreateDraft validates basic fields and stores a journal in draft status.
+func (s *JournalService) CreateDraft(ctx context.Context, entry *models.JournalEntry) error {
+	if s == nil || s.repo == nil {
+		return fmt.Errorf("journal repository not configured")
+	}
+	if entry == nil || strings.TrimSpace(entry.CompanyID) == "" || strings.TrimSpace(entry.PeriodID) == "" {
+		return fmt.Errorf("company_id and period_id are required")
+	}
+	if _, _, err := ValidateBalancedLines(entry.Lines); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	entry.Status = models.JournalDraft
+	entry.CreatedAt = now
+	entry.UpdatedAt = now
+	return s.repo.CreateJournal(ctx, entry)
+}
+
+// Submit moves a draft or rejected journal into pending_review after re-checking balance.
+func (s *JournalService) Submit(ctx context.Context, companyID, journalID string) (*models.JournalEntry, error) {
+	if s == nil || s.repo == nil {
+		return nil, fmt.Errorf("journal repository not configured")
+	}
+	entry, err := s.repo.GetJournalByID(ctx, companyID, journalID)
+	if err != nil {
+		return nil, err
+	}
+	if entry.Status != models.JournalDraft && entry.Status != models.JournalRejected {
+		return nil, fmt.Errorf("cannot submit journal with status %q", entry.Status)
+	}
+	if _, _, err := ValidateBalancedLines(entry.Lines); err != nil {
+		return nil, err
+	}
+	if err := s.repo.UpdateJournalStatus(ctx, companyID, journalID, models.JournalPendingReview, ""); err != nil {
+		return nil, err
+	}
+	entry.Status = models.JournalPendingReview
+	entry.RejectionReason = ""
+	return entry, nil
+}
+
+// DecideApproval records an admin or supervisor decision.
+// A journal transitions to posted ONLY when BOTH admin and supervisor approve.
+// If either rejects (including supervisor veto), status becomes rejected with reason.
+func (s *JournalService) DecideApproval(
+	ctx context.Context,
+	companyID, journalID string,
+	approverRole models.Role,
+	approverCode string,
+	decision models.ApprovalDecision,
+	reason string,
+) (models.JournalStatus, error) {
+	if s == nil || s.repo == nil {
+		return "", fmt.Errorf("journal repository not configured")
+	}
+	if approverRole != models.RoleAdmin && approverRole != models.RoleSupervisor {
+		return "", fmt.Errorf("only admin or supervisor may approve/reject journals")
+	}
+	if decision != models.DecisionApproved && decision != models.DecisionRejected {
+		return "", fmt.Errorf("invalid decision: %q", decision)
+	}
+	if decision == models.DecisionRejected && strings.TrimSpace(reason) == "" {
+		return "", fmt.Errorf("rejection reason is required when rejecting a journal")
+	}
+
+	entry, err := s.repo.GetJournalByID(ctx, companyID, journalID)
+	if err != nil {
+		return "", err
+	}
+	if entry.Status != models.JournalPendingReview {
+		return "", fmt.Errorf("journal must be in pending_review to record approval (current: %q)", entry.Status)
+	}
+
+	approval := models.JournalApproval{
+		CompanyID:    companyID,
+		JournalID:    journalID,
+		ApproverRole: approverRole,
+		ApproverCode: approverCode,
+		Decision:     decision,
+		Reason:       strings.TrimSpace(reason),
+		DecidedAt:    time.Now().UTC(),
+	}
+	if err := s.repo.UpsertApproval(ctx, approval); err != nil {
+		return "", err
+	}
+
+	// Rejection (including supervisor veto) immediately rejects the journal for revision.
+	if decision == models.DecisionRejected {
+		if err := s.repo.UpdateJournalStatus(ctx, companyID, journalID, models.JournalRejected, approval.Reason); err != nil {
+			return "", err
+		}
+		return models.JournalRejected, nil
+	}
+
+	approvals, err := s.repo.ListApprovals(ctx, companyID, journalID)
+	if err != nil {
+		return "", err
+	}
+
+	adminOK, supervisorOK := false, false
+	for _, a := range approvals {
+		if a.Decision != models.DecisionApproved {
+			continue
+		}
+		if a.ApproverRole == models.RoleAdmin {
+			adminOK = true
+		}
+		if a.ApproverRole == models.RoleSupervisor {
+			supervisorOK = true
+		}
+	}
+
+	if adminOK && supervisorOK {
+		if _, _, err := ValidateBalancedLines(entry.Lines); err != nil {
+			return "", err
+		}
+		if err := s.repo.UpdateJournalStatus(ctx, companyID, journalID, models.JournalPosted, ""); err != nil {
+			return "", err
+		}
+		return models.JournalPosted, nil
+	}
+
+	return models.JournalPendingReview, nil
+}
+
+// BuildReversal creates a reversal draft by swapping debit/credit on every line of a posted journal.
+func (s *JournalService) BuildReversal(
+	ctx context.Context,
+	companyID, journalID, createdByCode, reversalNumber string,
+) (*models.JournalEntry, error) {
+	if s == nil || s.repo == nil {
+		return nil, fmt.Errorf("journal repository not configured")
+	}
+	orig, err := s.repo.GetJournalByID(ctx, companyID, journalID)
+	if err != nil {
+		return nil, err
+	}
+	if orig.Status != models.JournalPosted {
+		return nil, fmt.Errorf("only posted journals can be reversed (current: %q)", orig.Status)
+	}
+
+	reversedLines := make([]models.JournalLine, len(orig.Lines))
+	for i, l := range orig.Lines {
+		reversedLines[i] = models.JournalLine{
+			CompanyID:   companyID,
+			AccountID:   l.AccountID,
+			Description: "Reversal: " + l.Description,
+			Debit:       l.Credit,
+			Credit:      l.Debit,
+		}
+	}
+
+	origID := orig.ID
+	now := time.Now().UTC()
+	reversal := &models.JournalEntry{
+		CompanyID:     companyID,
+		PeriodID:      orig.PeriodID,
+		JournalNumber: reversalNumber,
+		EntryDate:     now,
+		Description:   "Reversal of " + orig.JournalNumber,
+		Status:        models.JournalDraft,
+		ReversalOfID:  &origID,
+		CreatedByCode: createdByCode,
+		Lines:         reversedLines,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+
+	if err := s.repo.CreateJournal(ctx, reversal); err != nil {
+		return nil, err
+	}
+	if err := s.repo.UpdateJournalStatus(ctx, companyID, journalID, models.JournalReversed, ""); err != nil {
+		return nil, err
+	}
+	return reversal, nil
+}

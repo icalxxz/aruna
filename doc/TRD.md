@@ -9,7 +9,7 @@
 
 ## 1. Ringkasan Arsitektur Teknis
 **aruna.org** memakai arsitektur hibrida yang memisahkan identitas/keanggotaan dari buku besar keuangan serta membungkus integrasi **Gemini API** dengan kalkulasi deterministik dan verifikasi *output*:
-* **Backend API & Worker:** Golang (Go), struktur modular berlapis (`cmd/api`, `internal/config`, `internal/routes`, `internal/middleware`, `internal/models`, `internal/controllers`, `internal/services`, `internal/repositories`, `internal/ai`, `internal/utils`, `migrations/`).
+* **Backend API & Worker:** Golang (Go), struktur modular berlapis (`cmd/api`, `internal/config`, `internal/routes`, `internal/middleware`, `internal/models`, `internal/controllers`, `internal/services`, `internal/repositories`, `internal/ai`, `internal/utils`, `supabase/migrations/`).
 * **Identity & Membership:** Firebase Authentication (Google Sign-In) + Cloud Firestore (`users`, `companies`, `company_members`, `code_rotation_logs`).
 * **Ledger & Audit DB:** Supabase PostgreSQL sebagai *single source of truth* keuangan (`NUMERIC(18, 2)`, *composite FK*, *trigger*, `period_balances`, `ai_audit_runs`, `ai_audit_findings`, `ai_forecast_runs`, `audit_logs`).
 * **Email Broadcast:** Resend (`github.com/resend/resend-go/v4`) dengan header `Idempotency-Key`.
@@ -81,10 +81,12 @@ aruna-backend/
 │       ├── money.go
 │       ├── hash.go
 │       └── validator.go
-├── migrations/
-│   ├── 001_init_ledger_schema.sql
-│   ├── 002_rls_policies.sql
-│   └── 003_ai_forecast_runs.sql
+├── supabase/
+│   └── migrations/
+│       ├── 20261220140001_init_ledger_schema.sql
+│       ├── 20261220140002_rls_policies.sql
+│       ├── 20261220140003_ai_forecast_runs.sql
+│       └── 20261220140004_sub_ledger_schema.sql
 ├── .env.example
 ├── .gitignore
 ├── go.mod

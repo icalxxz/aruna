@@ -1,0 +1,188 @@
+# TODO & Progress Implementasi — **aruna.org**
+
+**Terakhir diperbarui:** 20 Desember 2026  
+**Acuan:** `PRD.md` v1.1, `TRD.md` v1.1, `AFD.md` v1.1, `BSD.md` v1.1  
+**Status Build & Test:** `go build ./...` PASS, `go test -v ./internal/...` PASS (`internal/utils`, `internal/ai`, `internal/middleware`, `internal/services`, `internal/controllers`)  
+**Status Kredensial Eksternal:** Seluruh 4 tes API key (`GEMINI_API_KEY`, `DATABASE_URL`, `RESEND_API_KEY`, `FIREBASE_*`) sudah terverifikasi jalan oleh pemilik proyek.
+
+---
+
+## Ringkasan Progress
+
+| Fase | Status | Keterangan |
+| :--- | :--- | :--- |
+| **Fondasi Dasar (Scaffolding, Config, Models, Utils, AI Rules & Verifier, Migrations, HTTP Base)** | Selesai | Semua komponen inti sudah dibuat tanpa ketergantungan kredensial eksternal |
+| **Fase 1 (Integrasi Eksternal Auth, Firestore, Resend & DB)** | Hampir Selesai | `pgxpool`, Firebase Admin/Firestore, `auth_controller`, `code_rotation_service`, scheduler `RotateRoutine`, `member_controller`, & `code_controller` selesai; tersisa uji integrasi live di Supabase |
+| **Fase 2 (Ledger, AR/AP, Dual-Approval & Reversal)** | Hampir Selesai | `journal_repo`/`service`/`controller`, migrasi sub-ledger `004_sub_ledger_schema.sql`, `cashflow_repo`/`service`/`controller`, & `audit_log_repo` (mutasi jurnal) selesai; tersisa endpoint CRUD sub-ledger & uji integrasi live |
+| **Fase 3 (Rekonsiliasi, Gemini API Client, Audit & 1Q Forecast)** | Selesai (Core API) | `ai/client.go`, `audit_service`, `audit_repo`/`controller` (`/audits/*`, `/ai/chat`), `forecast_service`, `forecast_repo`/`controller` (`/forecasts/1q`), & unit test selesai |
+
+---
+
+## Bagian Dasar yang Sudah Dikerjakan (`[x]`)
+
+### 1. Konfigurasi & Environment
+- [x] Perbarui `.env.example` sesuai TRD v1.1 (`DATABASE_URL`, Firebase, `MEMBER_CACHE_TTL_SECONDS`, Resend, `CODE_PEPPER`, `ROUTINE_CODE_ROTATION_DAYS`, Gemini API, `AI_RULES_DIR`, `AI_RULES_VERSION`, `FORECAST_HORIZON_DAYS`, `AI_ANOMALY_RISK_THRESHOLD`).
+- [x] Implementasi `internal/config/env.go` (`Load()` + validasi tipe/rentang + `ValidateProduction()` yang menolak `onboarding@resend.dev` di produksi).
+
+### 2. Core Utilities & Unit Tests
+- [x] `internal/utils/money.go` — tipe `Money` (`int64` minor unit / `NUMERIC(18, 2)`, tanpa `float64`), `ParseMoney()`, `String()`, `IsBalanced()`.
+- [x] `internal/utils/hash.go` — `SHA256Hex()`, `HashCompanyCode()` & `VerifyCompanyCode()` (HMAC-SHA256 *constant-time*), `BuildIdempotencyKey()`.
+- [x] `internal/utils/validator.go` — `IsValidEmail()`, `IsValidSHA256()`, `IsNonEmpty()`.
+- [x] `internal/utils/money_test.go` — unit test untuk parsing nominal, keseimbangan debit/kredit, HMAC kode perusahaan, dan format `Idempotency-Key` (**PASS**).
+
+### 3. Domain Models
+- [x] `internal/models/auth.go` — `Role`, `Scope`, `MemberStatus`, `AuthContext`, `HasScope()`.
+- [x] `internal/models/member.go` — `CompanyMember`, `CodeRotationType`, `CodeRotationLog`.
+- [x] `internal/models/journal.go` — `JournalStatus`, `ApprovalDecision`, `JournalEntry`, `JournalLine`, `JournalApproval`.
+- [x] `internal/models/cashflow.go` — `QuarterlyCashflow`.
+- [x] `internal/models/forecast.go` — `ForecastScenarioKey`, `ForecastRun`.
+- [x] `internal/models/audit.go` — `FindingStatus`, `AuditRun`, `AuditFinding`.
+- [x] `internal/models/response.go` — `APIResponse` & helper `WriteJSON()`.
+
+### 4. AI Rules Modular, Loader & Verifier (Anti-Halusinasi)
+- [x] `internal/ai/rules/manifest.json` — versi aktif `v1.0.0`.
+- [x] `internal/ai/rules/v1.0.0/system_rules.md` — aturan *grounding* mutlak, larangan fabrikasi, *immutability*, dan label estimasi 1Q.
+- [x] `internal/ai/rules/v1.0.0/audit_policy.json` — ambang anomali, kategori & *severity* temuan.
+- [x] `internal/ai/rules/v1.0.0/forecast_policy.json` — parameter skenario *conservative*, *base*, *optimistic* (dalam basis points).
+- [x] `internal/ai/rules/v1.0.0/response_schema.json` — JSON Schema ketat untuk *structured output*.
+- [x] `internal/ai/loader.go` — `LoadRules()` memuat seluruh aturan versi aktif dan menghitung checksum deterministik `rules_sha256`.
+- [x] `internal/ai/verifier.go` — `VerifyAuditOutput()` memvalidasi `rule_version`, `data_sha256`, *allowlist* ID transaksi, dan kesesuaian `reported_net_cashflow` terhadap *ground truth* DB.
+- [x] `internal/ai/verifier_test.go` — unit test loader & penolakan ID fiktif, *drift* nominal, mismatch `rule_version`, dan mismatch `data_sha256` (**PASS**).
+
+### 5. Migrasi Database (Supabase PostgreSQL) & RLS
+- [x] `supabase/migrations/20261220140001_init_ledger_schema.sql` — tabel `companies`, `fiscal_periods`, `accounts`, `journal_entries`, `journal_lines`, `journal_approvals`, `period_balances`, `ai_audit_runs`, `ai_audit_findings`, `audit_logs`, plus trigger `trg_guard_journal_period`, `trg_guard_posted_journal_mutation`, `trg_guard_posted_journal_lines`, dan constraint trigger `trg_check_journal_balanced` (`DEFERRABLE INITIALLY DEFERRED`).
+- [x] `supabase/migrations/20261220140002_rls_policies.sql` — aktifkan RLS & *policy* isolasi tenant berbasis `app.current_company_id`.
+- [x] `supabase/migrations/20261220140003_ai_forecast_runs.sql` — tabel `ai_forecast_runs` + RLS.
+
+### 6. HTTP Middleware, Routing Dasar & Entry Point
+- [x] `internal/middleware/logger.go` — logging method, path, status, dan latensi.
+- [x] `internal/middleware/cors.go` — header CORS dasar untuk dashboard web.
+- [x] `internal/middleware/auth.go` — interface `TokenVerifier`, `FirebaseAuth()` middleware (menolak token kosong/invalid `401` dan status non-`active` `403`).
+- [x] `internal/middleware/rbac.go` — `RequireRoles()` dan `RequireScope()`.
+- [x] `internal/routes/routes.go` — endpoint aktif `GET /health` & `GET /api/v1/ai/status` (tanpa membocorkan API key), plus *scaffold* route TRD v1.1 (`501 Not Implemented`).
+- [x] `cmd/api/main.go` — mengganti prototipe Todo dengan bootstrap HTTP server **aruna.org** (load config, validasi produksi, load AI rules, graceful shutdown).
+
+### 7. Klien Gemini, Layanan Email Resend & Cache Keanggotaan
+- [x] `internal/ai/client.go` — klien REST Gemini API dengan *structured JSON output* (`responseSchema`), `systemInstruction`, `AI_TIMEOUT_SECONDS`, `AI_MAX_RETRIES` + *backoff* (`GenerateAudit`, `GenerateChat`).
+- [x] `internal/ai/client_test.go` — unit test alur `GenerateAudit` → `VerifyAuditOutput` dan retry pada error 429 (**PASS**).
+- [x] `internal/services/email_service.go` — layanan broadcast email Resend dengan `Idempotency-Key`, format email rutin 7-harian & manual anti-bocor, serta penolakan `onboarding@resend.dev` di produksi.
+- [x] `internal/services/email_service_test.go` — unit test header `Authorization`, `Idempotency-Key`, dan guard produksi (**PASS**).
+- [x] `internal/middleware/cache.go` — `MemberCache` *thread-safe* ber-TTL (`MEMBER_CACHE_TTL_SECONDS`) + `Invalidate()` saat user dicabut/dihapus.
+- [x] `internal/middleware/auth_test.go` — unit test `FirebaseAuth` (401/403/200), `RequireRoles`, `RequireScope`, serta TTL & invalidasi `MemberCache` (**PASS**).
+- [x] Wiring `GeminiClient`, `EmailService`, dan `MemberCache` ke `internal/routes/routes.go` & `cmd/api/main.go` (termasuk field `email_configured` di `GET /api/v1/ai/status`).
+
+### 8. Integrasi `pgxpool` (Supabase PostgreSQL) & Firebase Admin SDK / Firestore
+- [x] Instal dependensi `github.com/jackc/pgx/v5`, `firebase.google.com/go/v4`, `cloud.google.com/go/firestore`, `google.golang.org/api/option` (catatan: `firebase.google.com/go/v4@v4.23.0` menaikkan directive `go` di `go.mod` menjadi `1.26.0`).
+- [x] `internal/config/database.go` — `NewPostgresPool()` (`pgxpool` + `Ping` timeout 10s).
+- [x] `internal/config/firebase.go` — `NewFirebaseApp()` & `NewFirebaseAuthClient()`.
+- [x] `internal/config/firestore.go` — `NewFirestoreClient()`.
+- [x] `internal/repositories/firestore_member_repo.go` — `GetMemberByUID()`, `UpsertMember()`, `RevokeMember()`, `RecordCodeRotationLog()`.
+- [x] `internal/services/auth_verifier.go` — `FirebaseTokenVerifier` (implementasi `middleware.TokenVerifier` memakai Firebase Auth + `FirestoreMemberRepo` + `MemberCache`).
+- [x] Wiring koneksi live opsional ke `cmd/api/main.go` & `internal/routes/routes.go` (termasuk `GET /health/db` untuk readiness check Postgres dan field `db_connected`, `firebase_configured` di `GET /health`).
+
+### 9. Code Rotation Service & Controller Phase 1
+- [x] `internal/services/code_rotation_service.go` — rotasi rutin (`routine_7d`: admin + staf wajib login ulang, `ExpiresAt` sesuai `ROUTINE_CODE_ROTATION_DAYS`) & manual anti-bocor (`manual_anti_leak`: hanya staf wajib login ulang), hash HMAC-SHA256 `CODE_PEPPER`, kirim email satu per satu via Resend, dan catat `code_rotation_logs`.
+- [x] `internal/services/code_rotation_service_test.go` — unit test kebijakan re-login rutin vs manual, *partial failure* pengiriman email, dan logging (**PASS**).
+- [x] `internal/controllers/code_controller.go` — `POST /api/v1/codes/rotate-manual` (dilindungi `FirebaseAuth` + `RequireRoles(admin)`).
+- [x] `internal/controllers/member_controller.go` — `POST /api/v1/members/{uid}/approve` & `DELETE /api/v1/members/{uid}` (langsung memanggil `MemberCache.Invalidate(uid)` saat dicabut).
+- [x] `internal/controllers/code_controller_test.go` — unit test approve, revoke + invalidasi cache seketika, dan rotasi manual (**PASS**).
+- [x] Wiring `CodeController` & `MemberController` ke `internal/routes/routes.go` & `cmd/api/main.go`.
+
+### 10. Core Ledger Dual-Approval & Simulasi Deterministik 1Q
+- [x] `internal/services/journal_service.go` — validasi keseimbangan debit/kredit (`ValidateBalancedLines`), `CreateDraft()`, `Submit()`, `DecideApproval()` (*dual-approval* `admin` + `supervisor`, hak veto supervisor dengan alasan wajib), dan `BuildReversal()`.
+- [x] `internal/services/journal_service_test.go` — unit test siklus `draft` → `pending_review` → `rejected` (veto) → *resubmit* → `posted` → *reversal* (**PASS**).
+- [x] `internal/controllers/journal_controller.go` — handler `CreateDraft`, `Submit`, `Approve`, `Reverse`.
+- [x] `internal/services/forecast_service.go` — `ComputeDeterministic1Q()` memakai integer minor units & basis points (`bps / 10000`, tanpa `float64`), 3 skenario (`conservative`, `base`, `optimistic`), label `is_estimate: true`, dan hash `data_sha256`.
+- [x] `internal/services/forecast_service_test.go` — unit test *reproducibility* `data_sha256`, urutan skenario, dan kalkulasi eksak (**PASS**).
+
+### 11. Prioritas Utama: Postgres Journal Repo, RBAC Routes & AI Audit Pipeline
+- [x] `internal/repositories/journal_repo.go` — implementasi `services.JournalRepository` memakai `pgxpool`, transaksi atomik (`CreateJournal`), filter ketat `company_id`, dan konversi `NUMERIC(18,2)` ↔ `utils.Money` via string eksak (tanpa `float64`).
+- [x] Tambah `List()` di `journal_service.go` & `journal_controller.go`.
+- [x] Wiring `JournalController` ke `internal/routes/routes.go` & `cmd/api/main.go` dengan guard `FirebaseAuth` + `RequireRoles` sesuai TRD v1.1 (`GET/POST /api/v1/journals`, `submit`, `approve`, `reverse`).
+- [x] `internal/services/audit_service.go` — pipeline audit AI grounded: snapshot `QuarterlyCashflow` + `data_sha256` → Gemini structured output → gerbang `ai.VerifyAuditOutput` sebelum simpan.
+- [x] `internal/services/audit_service_test.go` — memastikan output halusinasi (ID transaksi fiktif) ditolak dan **tidak pernah disimpan** (**PASS**).
+
+### 12. Penyelesaian Fase 1: Onboarding Auth & Scheduler Rotasi Kode Rutin
+- [x] `internal/models/member.go` — tambah `CompanyProfile` untuk dokumen Firestore `companies/{company_id}`.
+- [x] `internal/services/auth_verifier.go` — tambah `VerifiedIdentity` & `VerifyIDToken()` untuk verifikasi token mentah pada alur *bootstrap*/*join*.
+- [x] `internal/repositories/firestore_member_repo.go` — tambah `SaveCompany()`, `GetCompany()`, `ListCompanies()`, dan `ListBroadcastRecipients()`.
+- [x] `internal/controllers/auth_controller.go` — implementasi `POST /api/v1/auth/bootstrap` (registrasi perusahaan + admin aktif + kode awal di-hash `CODE_PEPPER`) & `POST /api/v1/members/join` (validasi kode aktif & kedaluwarsa, status `pending`).
+- [x] `internal/controllers/auth_controller_test.go` — unit test *bootstrap*, penolakan kode salah (`403`), dan *join* valid (`202 pending`) (**PASS**).
+- [x] `internal/services/code_rotation_scheduler.go` — *background scheduler* berkala untuk `RotateRoutine` (`ROUTINE_CODE_ROTATION_DAYS`) bagi perusahaan yang masa aktif kodenya sudah habis.
+- [x] `internal/services/code_rotation_scheduler_test.go` — unit test hanya merotasi perusahaan yang *due* (**PASS**).
+
+### 13. Penyelesaian Fase 2: Migrasi Sub-Ledger, Cashflow Kuartalan & Audit Logs
+- [x] `supabase/migrations/20261220140004_sub_ledger_schema.sql` — 14 tabel sub-ledger (`parties`, `dimensions`, `tax_codes`, `fx_rates`, `attachments`, `documents`, `document_lines`, `payments`, `payment_allocations`, `bank_accounts`, `bank_transactions`, `reconciliation_matches`, `fixed_assets`, `depreciation_entries`) lengkap dengan RLS & *policy* isolasi tenant.
+- [x] `internal/repositories/audit_log_repo.go` — `PostgresAuditLogRepo` untuk pencatatan *append-only* ke `audit_logs`, di-wire ke `JournalController` untuk mutasi jurnal (`create_draft`, `submit`, `approval_decision`, `reverse`).
+- [x] `internal/repositories/cashflow_repo.go` — agregasi deterministik `opening_cash`, `cash_inflow`, `cash_outflow`, `net_cashflow`, `closing_cash`, dan `transaction_ids` dari PostgreSQL via string eksak (tanpa `float64`).
+- [x] `internal/services/cashflow_service.go` — `GetQuarterly()` & `ComputeCashflowSHA256()` deterministik.
+- [x] `internal/services/cashflow_service_test.go` — unit test reprodusibilitas `data_sha256` dan kalkulasi eksak (**PASS**).
+- [x] `internal/controllers/cashflow_controller.go` — handler `GET /api/v1/cashflow/quarterly?period_id=...` (guard `admin`, `supervisor`).
+
+### 14. Penyelesaian Fase 3: Audit & Forecast Repo/Controller & Wiring Penuh
+- [x] `internal/repositories/audit_repo.go` — `SaveAuditRun` (atomik), `ListAuditRuns`, `GetAuditRunByID`, `ListFindings`, dan `UpdateFindingStatus`.
+- [x] `internal/controllers/audit_controller.go` — handler `/api/v1/audits/run`, `/api/v1/audits/runs`, `/api/v1/audits/runs/{run_id}`, `/api/v1/audits/findings`, `PATCH /api/v1/audits/findings/{finding_id}`, dan `POST /api/v1/ai/chat`.
+- [x] `internal/repositories/forecast_repo.go` — `SaveForecastRun` & `GetForecastRunByID` (`ai_forecast_runs`).
+- [x] `internal/controllers/forecast_controller.go` — handler `POST /api/v1/forecasts/1q` (menghubungkan `ComputeDeterministic1Q` + narasi Gemini berlabel estimasi) & `GET /api/v1/forecasts/{id}`.
+- [x] `internal/controllers/audit_forecast_controller_test.go` — unit test `Create1Q` dan `UpdateFinding` (termasuk penolakan status tidak valid `400`) (**PASS**).
+- [x] Wiring seluruh controller baru, repository, dan `CodeRotationScheduler` ke `internal/routes/routes.go` & `cmd/api/main.go`.
+
+---
+
+## Pekerjaan Selanjutnya (`[ ]`)
+
+### Fase 1 — Integrasi Fondasi (Sisa)
+- [ ] Uji *integration test* trigger immutability/balance & RLS di Supabase PostgreSQL.
+
+### Fase 2 — Ledger, Sub-Ledger & Dual-Approval (Sisa)
+- [ ] Perluas pencatatan `audit_logs` ke mutasi non-jurnal (keanggotaan, rotasi kode, *triage* temuan audit).
+
+---
+
+## Cara Pengetesan Backend
+
+### 1. Build & Unit Test (Tanpa Kredensial Eksternal)
+```bash
+go build ./...
+go test -v ./internal/...
+```
+
+### 2. Jalankan Server Secara Lokal
+Pastikan `.env` sudah terisi (mengacu ke `.env.example`), lalu jalankan:
+```bash
+go run ./cmd/api
+```
+
+### 3. Uji Endpoint Publik (Cek Kesiapan Server & DB)
+```bash
+curl http://localhost:8080/health
+curl http://localhost:8080/health/db
+curl http://localhost:8080/api/v1/ai/status
+```
+
+### 4. Uji Endpoint Terproteksi (Dengan Firebase ID Token)
+Ganti `<TOKEN>` dengan Firebase ID Token yang valid:
+```bash
+# Onboarding perusahaan & admin awal
+curl -X POST http://localhost:8080/api/v1/auth/bootstrap \
+  -H "Authorization: Bearer <TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"company_name":"PT Aruna"}'
+
+# Daftar jurnal (memerlukan member aktif)
+curl http://localhost:8080/api/v1/journals \
+  -H "Authorization: Bearer <TOKEN>"
+
+# Simulasi forecast 1Q deterministik
+curl -X POST http://localhost:8080/api/v1/forecasts/1q \
+  -H "Authorization: Bearer <TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"period_id":"<PERIOD_ID>","opening_cash":"100000.00","scheduled_ar":"50000.00","scheduled_ap":"30000.00","fixed_opex":"20000.00"}'
+```
+
+### 5. Catatan Migrasi Database
+Jalankan migrasi SQL di folder `supabase/migrations/` ke Supabase menggunakan CLI (`npx supabase db push --remote`) atau secara berurutan di Supabase SQL Editor sebelum menguji endpoint berbasis Postgres:
+1. `supabase/migrations/20261220140001_init_ledger_schema.sql`
+2. `supabase/migrations/20261220140002_rls_policies.sql`
+3. `supabase/migrations/20261220140003_ai_forecast_runs.sql`
+4. `supabase/migrations/20261220140004_sub_ledger_schema.sql`

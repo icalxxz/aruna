@@ -1,0 +1,22 @@
+{
+  "rule_version": "v1.0.0",
+  "default_horizon_days": 90,
+  "require_estimate_label": true,
+  "scenarios": {
+    "conservative": {
+      "ar_collection_rate_bps": 8000,
+      "ap_payment_rate_bps": 10000,
+      "opex_buffer_bps": 11000
+    },
+    "base": {
+      "ar_collection_rate_bps": 9200,
+      "ap_payment_rate_bps": 10000,
+      "opex_buffer_bps": 10000
+    },
+    "optimistic": {
+      "ar_collection_rate_bps": 9800,
+      "ap_payment_rate_bps": 9500,
+      "opex_buffer_bps": 9700
+    }
+  }
+}

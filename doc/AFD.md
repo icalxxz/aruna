@@ -89,7 +89,7 @@ Dokumen ini menyelaraskan **arsitektur sistem** dan **spesifikasi fitur** **arun
 * `internal/repositories/` — *query* Firestore & Supabase PostgreSQL.
 * `internal/ai/` — `client.go` (Gemini API), `loader.go`, `verifier.go`, serta folder `rules/` (`manifest.json` dan `<version>/` berisi `system_rules.md`, `audit_policy.json`, `forecast_policy.json`, `response_schema.json`).
 * `internal/utils/` — `money.go`, `hash.go`, `validator.go`.
-* `migrations/` — migrasi DDL PostgreSQL (termasuk `ai_forecast_runs`) & kebijakan RLS Supabase.
+* `supabase/migrations/` — migrasi DDL PostgreSQL (termasuk `ai_forecast_runs` & sub-ledger) & kebijakan RLS Supabase.
 
 ---
 

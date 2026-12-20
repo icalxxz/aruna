@@ -1,161 +1,177 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
-	"fmt"
-	"io"
+	"context"
+	"errors"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
-	"github.com/joho/godotenv"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"backend/internal/ai"
+	"backend/internal/config"
+	"backend/internal/controllers"
+	"backend/internal/middleware"
+	"backend/internal/repositories"
+	"backend/internal/routes"
+	"backend/internal/services"
 )
 
-type Todo struct {
-	ID        int64     `json:"id,omitempty"`
-	Title     string    `json:"title,omitempty"`
-	IsDone    bool      `json:"is_done,omitempty"`
-	CreatedAt time.Time `json:"created_at,omitempty"`
-}
-
-type SupabaseCRUD struct {
-	BaseURL string
-	APIKey  string
-	Client  *http.Client
-}
-
-func NewSupabaseCRUD(baseURL, apiKey string) *SupabaseCRUD {
-	return &SupabaseCRUD{
-		BaseURL: baseURL,
-		APIKey:  apiKey,
-		Client:  &http.Client{Timeout: 10 * time.Second},
-	}
-}
-
-func (s *SupabaseCRUD) doRequest(method, path string, body any, prefer string) ([]byte, error) {
-	var payload io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return nil, err
-		}
-		payload = bytes.NewReader(b)
-	}
-
-	req, err := http.NewRequest(method, s.BaseURL+"/rest/v1"+path, payload)
-	if err != nil {
-		return nil, err
-	}
-
-	req.Header.Set("apikey", s.APIKey)
-	req.Header.Set("Authorization", "Bearer "+s.APIKey)
-	req.Header.Set("Content-Type", "application/json")
-	if prefer != "" {
-		req.Header.Set("Prefer", prefer)
-	}
-
-	resp, err := s.Client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("supabase error (%d): %s", resp.StatusCode, string(respBody))
-	}
-
-	return respBody, nil
-}
-
-// CREATE
-func (s *SupabaseCRUD) CreateTodo(title string) ([]Todo, error) {
-	input := map[string]any{"title": title}
-	raw, err := s.doRequest(http.MethodPost, "/todos", input, "return=representation")
-	if err != nil {
-		return nil, err
-	}
-	var created []Todo
-	return created, json.Unmarshal(raw, &created)
-}
-
-// READ
-func (s *SupabaseCRUD) ListTodos() ([]Todo, error) {
-	raw, err := s.doRequest(http.MethodGet, "/todos?select=id,title,is_done,created_at&order=created_at.desc", nil, "")
-	if err != nil {
-		return nil, err
-	}
-	var todos []Todo
-	return todos, json.Unmarshal(raw, &todos)
-}
-
-// UPDATE
-func (s *SupabaseCRUD) UpdateTodoDone(id int64, isDone bool) ([]Todo, error) {
-	patch := map[string]any{"is_done": isDone}
-	path := fmt.Sprintf("/todos?id=eq.%d", id)
-	raw, err := s.doRequest(http.MethodPatch, path, patch, "return=representation")
-	if err != nil {
-		return nil, err
-	}
-	var updated []Todo
-	return updated, json.Unmarshal(raw, &updated)
-}
-
-// DELETE
-func (s *SupabaseCRUD) DeleteTodo(id int64) error {
-	path := fmt.Sprintf("/todos?id=eq.%d", id)
-	_, err := s.doRequest(http.MethodDelete, path, nil, "")
-	return err
-}
-
 func main() {
-	// Muat file .env (abaikan jika file tidak ditemukan, mis. di production)
-	if err := godotenv.Load(); err != nil && !os.IsNotExist(err) {
-		log.Printf("warning: gagal memuat .env: %v", err)
-	}
-
-	baseURL := os.Getenv("SUPABASE_URL")
-	apiKey := os.Getenv("SUPABASE_KEY")
-	if baseURL == "" || apiKey == "" {
-		log.Fatal("SUPABASE_URL dan SUPABASE_KEY wajib di-set di .env atau environment variable.")
-	}
-
-	db := NewSupabaseCRUD(baseURL, apiKey)
-
-	// 1. Create
-	created, err := db.CreateTodo("Belajar CRUD Golang + Supabase")
+	cfg, err := config.Load()
 	if err != nil {
-		log.Fatal(err)
+		log.Fatalf("failed to load config: %v", err)
 	}
-	fmt.Printf("Created: %+v\n", created)
+	if err := cfg.ValidateProduction(); err != nil {
+		log.Fatalf("production config validation failed: %v", err)
+	}
 
-	// 2. Read
-	todos, err := db.ListTodos()
+	rules, err := ai.LoadRules(cfg.AIRulesDir, cfg.AIRulesVersion)
 	if err != nil {
-		log.Fatal(err)
+		log.Printf("warning: failed to load AI rules (%s/%s): %v", cfg.AIRulesDir, cfg.AIRulesVersion, err)
+	} else {
+		log.Printf("loaded AI rules version=%s sha256=%s", rules.Version, rules.RulesSHA256)
 	}
-	fmt.Printf("Total todos: %d\n", len(todos))
 
-	if len(created) > 0 {
-		id := created[0].ID
+	geminiClient := ai.NewGeminiClient(cfg.GeminiAPIKey, cfg.AIModel, cfg.AITimeout, cfg.AIMaxRetries)
+	emailService := services.NewEmailService(cfg.ResendAPIKey, cfg.ResendFromEmail, cfg.AppEnv)
+	memberCache := middleware.NewMemberCache(cfg.MemberCacheTTL)
 
-		// 3. Update
-		updated, err := db.UpdateTodoDone(id, true)
+	initCtx := context.Background()
+
+	// Optional live Supabase PostgreSQL pool
+	var dbPool *pgxpool.Pool
+	if cfg.DatabaseURL != "" {
+		pool, err := config.NewPostgresPool(initCtx, cfg.DatabaseURL)
 		if err != nil {
-			log.Fatal(err)
+			log.Printf("warning: failed to connect to Postgres: %v", err)
+		} else {
+			dbPool = pool
+			defer dbPool.Close()
+			log.Println("connected to Supabase PostgreSQL")
 		}
-		fmt.Printf("Updated: %+v\n", updated)
-
-		// 4. Delete
-		if err := db.DeleteTodo(id); err != nil {
-			log.Fatal(err)
-		}
-		fmt.Printf("Deleted id=%d\n", id)
 	}
+
+	// Optional live Firebase Admin SDK + Firestore verifier
+	var verifier *services.FirebaseTokenVerifier
+	var middlewareVerifier middleware.TokenVerifier
+	var memberRepo *repositories.FirestoreMemberRepo
+	if cfg.FirebaseCredentialsFile != "" {
+		if fbApp, err := config.NewFirebaseApp(initCtx, cfg.FirebaseProjectID, cfg.FirebaseCredentialsFile); err != nil {
+			log.Printf("warning: Firebase not initialized: %v", err)
+		} else {
+			authClient, authErr := config.NewFirebaseAuthClient(initCtx, fbApp)
+			fsClient, fsErr := config.NewFirestoreClient(initCtx, fbApp)
+			if authErr != nil {
+				log.Printf("warning: Firebase Auth client failed: %v", authErr)
+			}
+			if fsErr != nil {
+				log.Printf("warning: Firestore client failed: %v", fsErr)
+			}
+			if authErr == nil && fsErr == nil {
+				defer fsClient.Close()
+				memberRepo = repositories.NewFirestoreMemberRepo(fsClient)
+				verifier = services.NewFirebaseTokenVerifier(authClient, memberRepo, memberCache)
+				middlewareVerifier = verifier
+				log.Println("initialized Firebase Auth & Firestore")
+			}
+		}
+	}
+
+	var logStore services.RotationLogStore
+	var memberStore controllers.MemberStore
+	var onboardingStore controllers.AuthOnboardingStore
+	var rotationStore services.CompanyRotationStore
+	if memberRepo != nil {
+		logStore = memberRepo
+		memberStore = memberRepo
+		onboardingStore = memberRepo
+		rotationStore = memberRepo
+	}
+	var rawVerifier controllers.RawTokenVerifier
+	if verifier != nil {
+		rawVerifier = verifier
+	}
+	rotationSvc := services.NewCodeRotationService(cfg.CodePepper, cfg.RoutineCodeRotationDays, emailService, logStore)
+	authCtrl := controllers.NewAuthController(rawVerifier, onboardingStore, memberCache, cfg.CodePepper, cfg.RoutineCodeRotationDays)
+	codeCtrl := controllers.NewCodeController(rotationSvc)
+	memberCtrl := controllers.NewMemberController(memberStore, memberCache)
+
+	// Start background scheduler for routine 7-day code rotation when Firestore is active.
+	schedCtx, cancelSched := context.WithCancel(context.Background())
+	defer cancelSched()
+	if rotationStore != nil && cfg.CodePepper != "" {
+		scheduler := services.NewCodeRotationScheduler(rotationSvc, rotationStore, 1*time.Hour)
+		go scheduler.Start(schedCtx)
+		log.Printf("started routine code rotation scheduler (period=%dd)", cfg.RoutineCodeRotationDays)
+	}
+
+	var journalRepo services.JournalRepository
+	var cashflowRepo services.CashflowRepository
+	var auditStore services.AuditStore
+	var auditQueryStore controllers.AuditQueryStore
+	var forecastStore controllers.ForecastStore
+	if dbPool != nil {
+		journalRepo = repositories.NewPostgresJournalRepo(dbPool)
+		cashflowRepo = repositories.NewPostgresCashflowRepo(dbPool)
+		pgAuditRepo := repositories.NewPostgresAuditRepo(dbPool)
+		auditStore = pgAuditRepo
+		auditQueryStore = pgAuditRepo
+		forecastStore = repositories.NewPostgresForecastRepo(dbPool)
+	}
+	journalSvc := services.NewJournalService(journalRepo)
+	journalCtrl := controllers.NewJournalController(journalSvc)
+	if dbPool != nil {
+		journalCtrl.SetAuditLogger(repositories.NewPostgresAuditLogRepo(dbPool))
+	}
+	cashflowSvc := services.NewCashflowService(cashflowRepo)
+	cashflowCtrl := controllers.NewCashflowController(cashflowSvc)
+	auditSvc := services.NewAuditService(rules, cfg.AIModel, geminiClient, auditStore)
+	auditCtrl := controllers.NewAuditController(auditSvc, cashflowSvc, auditQueryStore, geminiClient, rules)
+	forecastCtrl := controllers.NewForecastController(rules, cfg.AIModel, geminiClient, forecastStore)
+
+	handler := routes.NewRouter(routes.Dependencies{
+		Config:             cfg,
+		DB:                 dbPool,
+		AIRules:            rules,
+		GeminiClient:       geminiClient,
+		EmailService:       emailService,
+		MemberCache:        memberCache,
+		Verifier:           middlewareVerifier,
+		AuthController:     authCtrl,
+		CodeController:     codeCtrl,
+		MemberController:   memberCtrl,
+		JournalController:  journalCtrl,
+		CashflowController: cashflowCtrl,
+		AuditController:    auditCtrl,
+		ForecastController: forecastCtrl,
+	})
+
+	srv := &http.Server{
+		Addr:              ":" + cfg.AppPort,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	go func() {
+		log.Printf("aruna.org backend listening on :%s (env=%s)", cfg.AppPort, cfg.AppEnv)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("server error: %v", err)
+		}
+	}()
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	<-stop
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		log.Printf("graceful shutdown error: %v", err)
+	}
+	log.Println("server stopped")
 }

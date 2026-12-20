@@ -1,0 +1,27 @@
+{
+  "type": "object",
+  "required": ["rule_version", "data_sha256", "executive_summary", "reported_net_cashflow", "findings"],
+  "properties": {
+    "rule_version": { "type": "string" },
+    "data_sha256": { "type": "string" },
+    "executive_summary": { "type": "string" },
+    "reported_net_cashflow": { "type": "string" },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["severity", "category", "title", "description", "transaction_ids"],
+        "properties": {
+          "severity": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+          "category": { "type": "string" },
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "transaction_ids": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}

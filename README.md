@@ -2,7 +2,7 @@
 
 Backend service berbasis **Golang** untuk platform dashboard keuangan perusahaan **aruna.org** — menggabungkan buku besar *double-entry* di **Supabase (PostgreSQL)**, manajemen identitas/keanggotaan/rotasi kode di **Firebase Auth & Firestore**, siaran email otomatis via **Resend**, serta **AI Auditor & 1Q Forecaster** berbasis **Gemini API**.
 
-> **Status saat ini:** Tahap awal (dokumentasi arsitektur v1.1 + prototipe awal CRUD Supabase di `cmd/api/main.go`).  
+> **Status saat ini:** Fondasi backend lengkap (Fase 1–3 core API terimplementasi, ter-wire, dan lulus `go build ./...` serta `go test -v ./internal/...`). Lihat progress terbaru di [`doc/TODO.md`](./doc/TODO.md).  
 > **Pemilik / Penulis:** Faishal Candra Adilah (`icalxxz`) · **Versi Dokumen:** 1.1 (20 Desember 2026)
 
 ---
@@ -31,7 +31,7 @@ Backend service berbasis **Golang** untuk platform dashboard keuangan perusahaan
 ## Fitur Utama
 
 - **Autentikasi & RBAC Berlapis** — Google Sign-In via Firebase Auth (`VerifyIDToken`), resolusi konteks `company_id`, `user_code`, `role` (`admin`, `supervisor`, `staff`), `scopes` (`sales`, `procurement`, `treasury`, `assets`), dan status keanggotaan (`pending` | `active` | `revoked`) dengan cache ber-TTL singkat (`MEMBER_CACHE_TTL_SECONDS`).
-- **Rotasi Kode & Broadcast Email (Resend)** — Menggunakan `github.com/resend/resend-go/v4` dengan `Idempotency-Key: aruna-code/<company_id>/<cycle_id>/<recipient_email>`:
+- **Rotasi Kode & Broadcast Email (Resend)** — Mengirim via Resend REST API (`https://api.resend.com/emails`) dengan `Idempotency-Key: aruna-code/<company_id>/<cycle_id>/<recipient_email>`:
   - **Rutin (`ROUTINE_CODE_ROTATION_DAYS`, default 7 hari):** dikirim ke admin + seluruh karyawan aktif; **semua pengguna termasuk admin** wajib login ulang.
   - **Manual / Anti-Bocor:** dipicu admin; **hanya karyawan** wajib login ulang, admin tidak perlu login ulang.
 - **Buku Besar Double-Entry & Dual-Approval** — `draft` → `pending_review` → `posted` / `rejected` → `reversed`. Posting hanya sah jika `admin` dan `supervisor` keduanya `approved` (supervisor memiliki hak veto dengan `rejection_reason`) dan periode fiskal belum `locked`. Jurnal `posted` bersifat *immutable* (koreksi via *reversal*).
@@ -47,23 +47,25 @@ Target struktur modular sesuai [`doc/TRD.md`](./doc/TRD.md):
 .
 ├── cmd/
 │   └── api/
-│       └── main.go                  # Entry point (saat ini: prototipe CRUD Supabase)
+│       └── main.go                  # Entry point server HTTP, wiring & graceful shutdown
 ├── doc/
 │   ├── AFD.md                       # Architecture & Feature Document (v1.1)
 │   ├── BSD.md                       # Business Specification Document (v1.1)
 │   ├── PRD.md                       # Product Requirements Document (v1.1)
+│   ├── TODO.md                      # Daftar progress & panduan pengetesan
 │   └── TRD.md                       # Technical Requirements Document (v1.1)
 ├── internal/
-│   ├── config/                      # env, database, firebase, firestore
-│   ├── routes/                      # pengelompokan endpoint /api/v1
-│   ├── middleware/                  # auth, rbac, cors, logger
+│   ├── config/                      # env, database (pgxpool), firebase, firestore
+│   ├── routes/                      # pengelompokan endpoint /api/v1 & health check
+│   ├── middleware/                  # auth, cache, rbac, cors, logger
 │   ├── models/                      # struct domain & response
 │   ├── controllers/                 # HTTP handler & validasi request
-│   ├── services/                    # member, code_rotation, email, journal, cashflow, forecast, audit
+│   ├── services/                    # auth_verifier, code_rotation (+ scheduler), email, journal, cashflow, forecast, audit
 │   ├── repositories/                # query Firestore & Supabase PostgreSQL
-│   ├── ai/                          # (direncanakan) client.go, loader.go, verifier.go, rules/v1.0.0/
-│   ├── migrations/                  # DDL PostgreSQL & kebijakan RLS
+│   ├── ai/                          # client.go, loader.go, verifier.go, rules/v1.0.0/
 │   └── utils/                       # money, hash, validator
+├── supabase/
+│   └── migrations/                  # DDL PostgreSQL & kebijakan RLS (Supabase CLI)
 ├── .env.example
 ├── .gitignore
 ├── go.mod
@@ -102,9 +104,9 @@ Target struktur modular sesuai [`doc/TRD.md`](./doc/TRD.md):
 ## Prasyarat & Cara Menjalankan
 
 ### Prasyarat
-- **Go** `1.25.5` atau lebih baru
-- Akun/project **Supabase** (PostgreSQL)
-- Untuk implementasi penuh sesuai dokumen v1.1: **Firebase** (Auth + Firestore), **Resend** (domain terverifikasi untuk produksi), dan **Gemini API** (`GEMINI_API_KEY`)
+- **Go** `1.26.0` atau lebih baru
+- Akun/project **Supabase** (PostgreSQL) & **Supabase CLI** (opsional untuk push migrasi)
+- **Firebase** (Auth + Firestore), **Resend** (domain terverifikasi untuk produksi), dan **Gemini API** (`GEMINI_API_KEY`)
 
 ### Menjalankan Secara Lokal
 
@@ -149,9 +151,16 @@ Target struktur modular sesuai [`doc/TRD.md`](./doc/TRD.md):
    AI_ANOMALY_RISK_THRESHOLD=70
    ```
 
-3. **Install dependencies & jalankan**
+3. **Jalankan migrasi database (Supabase)**
+   ```bash
+   npx supabase db push --remote
+   ```
+
+4. **Install dependencies, build, test & jalankan**
    ```bash
    go mod tidy
+   go build ./...
+   go test -v ./internal/...
    go run ./cmd/api
    ```
 
@@ -173,3 +182,4 @@ Target struktur modular sesuai [`doc/TRD.md`](./doc/TRD.md):
 - [TRD.md](./doc/TRD.md) — Technical Requirements Document (v1.1)
 - [BSD.md](./doc/BSD.md) — Business Specification Document (v1.1)
 - [AFD.md](./doc/AFD.md) — Architecture & Feature Document (v1.1)
+- [TODO.md](./doc/TODO.md) — Progress implementasi & panduan pengetesan

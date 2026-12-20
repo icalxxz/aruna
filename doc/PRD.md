@@ -111,7 +111,7 @@ Tujuan utamanya adalah menjaga **presisi angka dan kepatuhan audit** dengan pemi
 ---
 
 ## 7. Data, Aturan AI & Konfigurasi
-* **Backend:** Golang (struktur modular: `cmd/api`, `internal/config`, `internal/routes`, `internal/middleware`, `internal/models`, `internal/controllers`, `internal/services`, `internal/repositories`, `internal/ai`, `internal/utils`, `migrations/`).
+* **Backend:** Golang (struktur modular: `cmd/api`, `internal/config`, `internal/routes`, `internal/middleware`, `internal/models`, `internal/controllers`, `internal/services`, `internal/repositories`, `internal/ai`, `internal/utils`, `supabase/migrations/`).
 * **Folder Aturan AI Modular (`internal/ai/rules/`):**
   * `manifest.json` — versi aktif, checksum/hash aturan, tanggal efektif.
   * `v1.0.0/system_rules.md` — aturan *grounding* mutlak, larangan fabrikasi, label prediksi 1Q.

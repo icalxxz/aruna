@@ -80,7 +80,7 @@ Perkiraan komposisi tim operasional awal: **4–7 orang** (1 Admin, 1 Supervisor
 ---
 
 ## 5. Kontrak Integrasi & Struktur Proyek
-* **Struktur modular Golang:** `cmd/api`, `internal/config`, `internal/routes`, `internal/middleware`, `internal/models`, `internal/controllers`, `internal/services`, `internal/repositories`, `internal/ai` (termasuk `rules/` & `verifier.go`), `internal/utils`, `migrations/`.
+* **Struktur modular Golang:** `cmd/api`, `internal/config`, `internal/routes`, `internal/middleware`, `internal/models`, `internal/controllers`, `internal/services`, `internal/repositories`, `internal/ai` (termasuk `rules/` & `verifier.go`), `internal/utils`, serta `supabase/migrations/`.
 * **Koleksi Firestore:** `users`, `companies` (metadata & rotasi kode), `company_members` (`user_code`, `role`, `scope`, `status`, email broadcast), `code_rotation_logs`.
 * **Skema Supabase Postgres:** Tabel *ledger* & sub-ledger terupdate + `period_balances`, `ai_audit_runs`, `ai_audit_findings`, `ai_forecast_runs`, `audit_logs`.
 

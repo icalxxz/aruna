@@ -1,0 +1,100 @@
+package services
+
+import (
+	"context"
+	"fmt"
+
+	"firebase.google.com/go/v4/auth"
+
+	"backend/internal/middleware"
+	"backend/internal/models"
+	"backend/internal/repositories"
+)
+
+// FirebaseTokenVerifier implements middleware.TokenVerifier using Firebase Admin SDK,
+// FirestoreMemberRepo, and MemberCache (with short TTL + explicit invalidation).
+type FirebaseTokenVerifier struct {
+	authClient *auth.Client
+	memberRepo *repositories.FirestoreMemberRepo
+	cache      *middleware.MemberCache
+}
+
+// NewFirebaseTokenVerifier constructs a FirebaseTokenVerifier.
+func NewFirebaseTokenVerifier(
+	authClient *auth.Client,
+	memberRepo *repositories.FirestoreMemberRepo,
+	cache *middleware.MemberCache,
+) *FirebaseTokenVerifier {
+	return &FirebaseTokenVerifier{
+		authClient: authClient,
+		memberRepo: memberRepo,
+		cache:      cache,
+	}
+}
+
+// VerifiedIdentity represents a decoded Firebase ID token before membership lookup.
+type VerifiedIdentity struct {
+	UID   string
+	Email string
+}
+
+// VerifyIDToken verifies a raw Firebase ID token and returns basic identity claims.
+// Used by bootstrap and join endpoints where the user may not yet be an active member.
+func (v *FirebaseTokenVerifier) VerifyIDToken(ctx context.Context, idToken string) (*VerifiedIdentity, error) {
+	if v == nil || v.authClient == nil {
+		return nil, fmt.Errorf("firebase auth client is not initialized")
+	}
+	decoded, err := v.authClient.VerifyIDToken(ctx, idToken)
+	if err != nil {
+		return nil, fmt.Errorf("verify firebase ID token: %w", err)
+	}
+	email, _ := decoded.Claims["email"].(string)
+	return &VerifiedIdentity{
+		UID:   decoded.UID,
+		Email: email,
+	}, nil
+}
+
+// VerifyAndResolve verifies the Firebase ID token and resolves the member's AuthContext.
+func (v *FirebaseTokenVerifier) VerifyAndResolve(ctx context.Context, idToken string) (*models.AuthContext, error) {
+	if v == nil || v.authClient == nil {
+		return nil, fmt.Errorf("firebase auth client is not initialized")
+	}
+	decoded, err := v.authClient.VerifyIDToken(ctx, idToken)
+	if err != nil {
+		return nil, fmt.Errorf("verify firebase ID token: %w", err)
+	}
+
+	if v.cache != nil {
+		if cached, ok := v.cache.Get(decoded.UID); ok {
+			return cached, nil
+		}
+	}
+
+	member, err := v.memberRepo.GetMemberByUID(ctx, decoded.UID)
+	if err != nil {
+		return nil, err
+	}
+
+	email := member.Email
+	if email == "" {
+		if claimEmail, ok := decoded.Claims["email"].(string); ok {
+			email = claimEmail
+		}
+	}
+
+	ac := &models.AuthContext{
+		FirebaseUID: decoded.UID,
+		Email:       email,
+		CompanyID:   member.CompanyID,
+		UserCode:    member.UserCode,
+		Role:        member.Role,
+		Scopes:      member.Scopes,
+		Status:      member.Status,
+	}
+
+	if v.cache != nil {
+		v.cache.Set(decoded.UID, ac)
+	}
+	return ac, nil
+}
