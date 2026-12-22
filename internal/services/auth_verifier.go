@@ -98,3 +98,17 @@ func (v *FirebaseTokenVerifier) VerifyAndResolve(ctx context.Context, idToken st
 	}
 	return ac, nil
 }
+
+// UpdatePassword updates a user's Firebase Auth password via Admin SDK
+// and revokes existing refresh tokens so old sessions must re-authenticate.
+func (v *FirebaseTokenVerifier) UpdatePassword(ctx context.Context, uid, newPassword string) error {
+	if v == nil || v.authClient == nil {
+		return fmt.Errorf("firebase auth client is not initialized")
+	}
+	params := (&auth.UserToUpdate{}).Password(newPassword)
+	if _, err := v.authClient.UpdateUser(ctx, uid, params); err != nil {
+		return fmt.Errorf("update firebase password: %w", err)
+	}
+	_ = v.authClient.RevokeRefreshTokens(ctx, uid)
+	return nil
+}

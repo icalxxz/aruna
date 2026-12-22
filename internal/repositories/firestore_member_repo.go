@@ -3,19 +3,23 @@ package repositories
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"cloud.google.com/go/firestore"
 	"google.golang.org/api/iterator"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"backend/internal/models"
 )
 
 const (
-	colUsers            = "users"
-	colCompanies        = "companies"
-	colCompanyMembers   = "company_members"
-	colCodeRotationLogs = "code_rotation_logs"
+	colUsers             = "users"
+	colCompanies         = "companies"
+	colCompanyMembers    = "company_members"
+	colCodeRotationLogs  = "code_rotation_logs"
+	colCompanyAISettings = "company_ai_settings"
 )
 
 // FirestoreMemberRepo manages identity profiles, company memberships, and code rotation logs in Firestore.
@@ -28,7 +32,207 @@ func NewFirestoreMemberRepo(client *firestore.Client) *FirestoreMemberRepo {
 	return &FirestoreMemberRepo{client: client}
 }
 
-// GetActiveMemberByUID finds the member document for a given Firebase UID.
+// SaveUser writes a users/{uid} document with normalized email and display_name_lower.
+func (r *FirestoreMemberRepo) SaveUser(ctx context.Context, u models.UserProfile) error {
+	if r == nil || r.client == nil {
+		return fmt.Errorf("firestore client is not initialized")
+	}
+	u.Email = strings.ToLower(strings.TrimSpace(u.Email))
+	u.DisplayName = strings.TrimSpace(u.DisplayName)
+	u.DisplayNameLower = strings.ToLower(u.DisplayName)
+	now := time.Now().UTC()
+	if u.CreatedAt.IsZero() {
+		u.CreatedAt = now
+	}
+	u.UpdatedAt = now
+	_, err := r.client.Collection(colUsers).Doc(u.UID).Set(ctx, u)
+	if err != nil {
+		return fmt.Errorf("save user %s: %w", u.UID, err)
+	}
+	return nil
+}
+
+// GetUserByUID retrieves a users/{uid} document, returning (nil, nil) if not found.
+func (r *FirestoreMemberRepo) GetUserByUID(ctx context.Context, uid string) (*models.UserProfile, error) {
+	if r == nil || r.client == nil {
+		return nil, fmt.Errorf("firestore client is not initialized")
+	}
+	doc, err := r.client.Collection(colUsers).Doc(uid).Get(ctx)
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("get user %s: %w", uid, err)
+	}
+	var u models.UserProfile
+	if err := doc.DataTo(&u); err != nil {
+		return nil, fmt.Errorf("decode user %s: %w", uid, err)
+	}
+	// Fallback for legacy client-written docs that used full_name instead of display_name.
+	if u.DisplayName == "" {
+		if raw, ok := doc.Data()["full_name"].(string); ok {
+			u.DisplayName = strings.TrimSpace(raw)
+		}
+	}
+	if u.UID == "" {
+		u.UID = doc.Ref.ID
+	}
+	return &u, nil
+}
+
+// UpdateUserRole syncs users/{uid}.role ("admin" or "user").
+func (r *FirestoreMemberRepo) UpdateUserRole(ctx context.Context, uid, role string) error {
+	if r == nil || r.client == nil {
+		return fmt.Errorf("firestore client is not initialized")
+	}
+	normalizedRole := "user"
+	if role == string(models.RoleAdmin) {
+		normalizedRole = "admin"
+	}
+	_, err := r.client.Collection(colUsers).Doc(uid).Set(ctx, map[string]any{
+		"role":       normalizedRole,
+		"updated_at": time.Now().UTC(),
+	}, firestore.MergeAll)
+	if err != nil {
+		return fmt.Errorf("update user role %s: %w", uid, err)
+	}
+	return nil
+}
+
+// UpdateUserPhoto updates users/{uid}.photo_url (or clears it when empty).
+func (r *FirestoreMemberRepo) UpdateUserPhoto(ctx context.Context, uid, photoURL string) error {
+	if r == nil || r.client == nil {
+		return fmt.Errorf("firestore client is not initialized")
+	}
+	_, err := r.client.Collection(colUsers).Doc(uid).Set(ctx, map[string]any{
+		"photo_url":  strings.TrimSpace(photoURL),
+		"updated_at": time.Now().UTC(),
+	}, firestore.MergeAll)
+	if err != nil {
+		return fmt.Errorf("update user photo %s: %w", uid, err)
+	}
+	return nil
+}
+
+// UpdateUserDisplayName updates users/{uid}.display_name and company_members/{company_id}_{uid}.display_name.
+func (r *FirestoreMemberRepo) UpdateUserDisplayName(ctx context.Context, uid, companyID, displayName string) error {
+	if r == nil || r.client == nil {
+		return fmt.Errorf("firestore client is not initialized")
+	}
+	cleanName := strings.TrimSpace(displayName)
+	_, err := r.client.Collection(colUsers).Doc(uid).Set(ctx, map[string]any{
+		"display_name":       cleanName,
+		"display_name_lower": strings.ToLower(cleanName),
+		"updated_at":         time.Now().UTC(),
+	}, firestore.MergeAll)
+	if err != nil {
+		return fmt.Errorf("update user display_name %s: %w", uid, err)
+	}
+
+	if strings.TrimSpace(companyID) != "" {
+		docID := companyID + "_" + uid
+		memberRef := r.client.Collection(colCompanyMembers).Doc(docID)
+		if snap, getErr := memberRef.Get(ctx); getErr == nil && snap.Exists() {
+			_, _ = memberRef.Set(ctx, map[string]any{
+				"display_name": cleanName,
+			}, firestore.MergeAll)
+		}
+	}
+	return nil
+}
+
+// UserDisplayNameExistsExcludingUID checks whether another user already uses displayName (case-insensitive).
+func (r *FirestoreMemberRepo) UserDisplayNameExistsExcludingUID(ctx context.Context, displayName, excludeUID string) (bool, error) {
+	if r == nil || r.client == nil {
+		return false, fmt.Errorf("firestore client is not initialized")
+	}
+	target := strings.ToLower(strings.TrimSpace(displayName))
+	if target == "" {
+		return false, nil
+	}
+	iter := r.client.Collection(colUsers).Documents(ctx)
+	defer iter.Stop()
+	for {
+		doc, err := iter.Next()
+		if err != nil {
+			if err == iterator.Done {
+				break
+			}
+			return false, fmt.Errorf("scan users display_name: %w", err)
+		}
+		if doc.Ref.ID == excludeUID {
+			continue
+		}
+		data := doc.Data()
+		if lower, ok := data["display_name_lower"].(string); ok && strings.ToLower(strings.TrimSpace(lower)) == target {
+			return true, nil
+		}
+		if dn, ok := data["display_name"].(string); ok && strings.ToLower(strings.TrimSpace(dn)) == target {
+			return true, nil
+		}
+		if fn, ok := data["full_name"].(string); ok && strings.ToLower(strings.TrimSpace(fn)) == target {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// UserEmailExists checks whether an email already exists in Firestore users (case-insensitive).
+func (r *FirestoreMemberRepo) UserEmailExists(ctx context.Context, email string) (bool, error) {
+	if r == nil || r.client == nil {
+		return false, fmt.Errorf("firestore client is not initialized")
+	}
+	target := strings.ToLower(strings.TrimSpace(email))
+	if target == "" {
+		return false, nil
+	}
+	iter := r.client.Collection(colUsers).Documents(ctx)
+	defer iter.Stop()
+	for {
+		doc, err := iter.Next()
+		if err == iterator.Done {
+			break
+		}
+		if err != nil {
+			return false, fmt.Errorf("check user email: %w", err)
+		}
+		if val, ok := doc.Data()["email"].(string); ok && strings.ToLower(strings.TrimSpace(val)) == target {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// UserDisplayNameExists checks whether a full/display name already exists in Firestore users (case-insensitive).
+func (r *FirestoreMemberRepo) UserDisplayNameExists(ctx context.Context, displayName string) (bool, error) {
+	if r == nil || r.client == nil {
+		return false, fmt.Errorf("firestore client is not initialized")
+	}
+	target := strings.ToLower(strings.TrimSpace(displayName))
+	if target == "" {
+		return false, nil
+	}
+	iter := r.client.Collection(colUsers).Documents(ctx)
+	defer iter.Stop()
+	for {
+		doc, err := iter.Next()
+		if err == iterator.Done {
+			break
+		}
+		if err != nil {
+			return false, fmt.Errorf("check user display_name: %w", err)
+		}
+		data := doc.Data()
+		for _, field := range []string{"display_name_lower", "display_name", "full_name"} {
+			if val, ok := data[field].(string); ok && strings.ToLower(strings.TrimSpace(val)) == target {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// GetMemberByUID finds the member document for a given Firebase UID.
 func (r *FirestoreMemberRepo) GetMemberByUID(ctx context.Context, firebaseUID string) (*models.CompanyMember, error) {
 	if r == nil || r.client == nil {
 		return nil, fmt.Errorf("firestore client is not initialized")
@@ -55,11 +259,78 @@ func (r *FirestoreMemberRepo) GetMemberByUID(ctx context.Context, firebaseUID st
 	return &member, nil
 }
 
+// GetMemberByCompanyEmail finds a member in a company by lowercase email.
+func (r *FirestoreMemberRepo) GetMemberByCompanyEmail(ctx context.Context, companyID, email string) (*models.CompanyMember, error) {
+	if r == nil || r.client == nil {
+		return nil, fmt.Errorf("firestore client is not initialized")
+	}
+	target := strings.ToLower(strings.TrimSpace(email))
+	iter := r.client.Collection(colCompanyMembers).
+		Where("company_id", "==", companyID).
+		Documents(ctx)
+	defer iter.Stop()
+
+	for {
+		doc, err := iter.Next()
+		if err == iterator.Done {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("query company_members by email: %w", err)
+		}
+		var member models.CompanyMember
+		if err := doc.DataTo(&member); err != nil {
+			return nil, fmt.Errorf("decode company_member: %w", err)
+		}
+		if strings.ToLower(strings.TrimSpace(member.Email)) == target {
+			return &member, nil
+		}
+	}
+	return nil, fmt.Errorf("member not found for email %s", target)
+}
+
+// ListMembersByCompany returns members of a company, optionally filtered by status.
+func (r *FirestoreMemberRepo) ListMembersByCompany(ctx context.Context, companyID, statusFilter string) ([]models.CompanyMember, error) {
+	if r == nil || r.client == nil {
+		return nil, fmt.Errorf("firestore client is not initialized")
+	}
+	q := r.client.Collection(colCompanyMembers).Where("company_id", "==", companyID)
+	if trimmed := strings.TrimSpace(statusFilter); trimmed != "" {
+		q = q.Where("status", "==", trimmed)
+	}
+	iter := q.Documents(ctx)
+	defer iter.Stop()
+
+	members := make([]models.CompanyMember, 0)
+	for {
+		doc, err := iter.Next()
+		if err == iterator.Done {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("list company_members: %w", err)
+		}
+		var member models.CompanyMember
+		if err := doc.DataTo(&member); err != nil {
+			return nil, fmt.Errorf("decode company_member: %w", err)
+		}
+		if member.DisplayName == "" {
+			if u, uErr := r.GetUserByUID(ctx, member.FirebaseUID); uErr == nil && u != nil && u.DisplayName != "" {
+				member.DisplayName = u.DisplayName
+			}
+		}
+		members = append(members, member)
+	}
+	return members, nil
+}
+
 // UpsertMember writes a company_members/{company_id}_{firebase_uid} document.
 func (r *FirestoreMemberRepo) UpsertMember(ctx context.Context, m models.CompanyMember) error {
 	if r == nil || r.client == nil {
 		return fmt.Errorf("firestore client is not initialized")
 	}
+	m.Email = strings.ToLower(strings.TrimSpace(m.Email))
+	m.DisplayName = strings.TrimSpace(m.DisplayName)
 	docID := fmt.Sprintf("%s_%s", m.CompanyID, m.FirebaseUID)
 	_, err := r.client.Collection(colCompanyMembers).Doc(docID).Set(ctx, m)
 	if err != nil {
@@ -103,11 +374,13 @@ func (r *FirestoreMemberRepo) RecordCodeRotationLog(ctx context.Context, logEntr
 	return nil
 }
 
-// SaveCompany writes a companies/{company_id} document.
+// SaveCompany writes a companies/{company_id} document with normalized name_lower.
 func (r *FirestoreMemberRepo) SaveCompany(ctx context.Context, company models.CompanyProfile) error {
 	if r == nil || r.client == nil {
 		return fmt.Errorf("firestore client is not initialized")
 	}
+	company.Name = strings.TrimSpace(company.Name)
+	company.NameLower = strings.ToLower(company.Name)
 	_, err := r.client.Collection(colCompanies).Doc(company.ID).Set(ctx, company)
 	if err != nil {
 		return fmt.Errorf("save company %s: %w", company.ID, err)
@@ -129,6 +402,60 @@ func (r *FirestoreMemberRepo) GetCompany(ctx context.Context, companyID string) 
 		return nil, fmt.Errorf("decode company %s: %w", companyID, err)
 	}
 	return &profile, nil
+}
+
+// GetCompanyByCodeHash looks up a company using its active HMAC-SHA256 code hash.
+func (r *FirestoreMemberRepo) GetCompanyByCodeHash(ctx context.Context, codeHash string) (*models.CompanyProfile, error) {
+	if r == nil || r.client == nil {
+		return nil, fmt.Errorf("firestore client is not initialized")
+	}
+	iter := r.client.Collection(colCompanies).
+		Where("active_code_hash", "==", strings.ToLower(strings.TrimSpace(codeHash))).
+		Limit(1).
+		Documents(ctx)
+	defer iter.Stop()
+
+	doc, err := iter.Next()
+	if err == iterator.Done {
+		return nil, fmt.Errorf("company not found for access code")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("query company by code hash: %w", err)
+	}
+	var profile models.CompanyProfile
+	if err := doc.DataTo(&profile); err != nil {
+		return nil, fmt.Errorf("decode company: %w", err)
+	}
+	return &profile, nil
+}
+
+// CompanyNameExists checks whether a company name already exists in Firestore (case-insensitive).
+func (r *FirestoreMemberRepo) CompanyNameExists(ctx context.Context, name string) (bool, error) {
+	if r == nil || r.client == nil {
+		return false, fmt.Errorf("firestore client is not initialized")
+	}
+	target := strings.ToLower(strings.TrimSpace(name))
+	if target == "" {
+		return false, nil
+	}
+	iter := r.client.Collection(colCompanies).Documents(ctx)
+	defer iter.Stop()
+	for {
+		doc, err := iter.Next()
+		if err == iterator.Done {
+			break
+		}
+		if err != nil {
+			return false, fmt.Errorf("check company name: %w", err)
+		}
+		data := doc.Data()
+		for _, field := range []string{"name_lower", "name"} {
+			if val, ok := data[field].(string); ok && strings.ToLower(strings.TrimSpace(val)) == target {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // ListCompanies returns all company profiles (used by the routine code-rotation scheduler).
@@ -187,4 +514,41 @@ func (r *FirestoreMemberRepo) ListBroadcastRecipients(ctx context.Context, compa
 		}
 	}
 	return emails, nil
+}
+
+// GetCompanyAISettings retrieves company_ai_settings/{company_id}, returning (nil, nil) if not found.
+func (r *FirestoreMemberRepo) GetCompanyAISettings(ctx context.Context, companyID string) (*models.CompanyAISettings, error) {
+	if r == nil || r.client == nil {
+		return nil, fmt.Errorf("firestore client is not initialized")
+	}
+	doc, err := r.client.Collection(colCompanyAISettings).Doc(companyID).Get(ctx)
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("get company ai settings %s: %w", companyID, err)
+	}
+	var s models.CompanyAISettings
+	if err := doc.DataTo(&s); err != nil {
+		return nil, fmt.Errorf("decode company ai settings %s: %w", companyID, err)
+	}
+	if s.CompanyID == "" {
+		s.CompanyID = doc.Ref.ID
+	}
+	return &s, nil
+}
+
+// SaveCompanyAISettings upserts company_ai_settings/{company_id}.
+func (r *FirestoreMemberRepo) SaveCompanyAISettings(ctx context.Context, s models.CompanyAISettings) error {
+	if r == nil || r.client == nil {
+		return fmt.Errorf("firestore client is not initialized")
+	}
+	if s.UpdatedAt.IsZero() {
+		s.UpdatedAt = time.Now().UTC()
+	}
+	_, err := r.client.Collection(colCompanyAISettings).Doc(s.CompanyID).Set(ctx, s)
+	if err != nil {
+		return fmt.Errorf("save company ai settings %s: %w", s.CompanyID, err)
+	}
+	return nil
 }

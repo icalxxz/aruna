@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 
 	"backend/internal/ai"
 	"backend/internal/middleware"
 	"backend/internal/models"
+	"backend/internal/repositories"
 	"backend/internal/services"
 )
 
@@ -27,6 +29,8 @@ type AuditController struct {
 	store       AuditQueryStore
 	gemini      *ai.GeminiClient
 	rules       *ai.RuleBundle
+	aiSettings  AISettingsStore
+	auditLog    AuditLogger
 }
 
 // NewAuditController constructs an AuditController.
@@ -44,6 +48,47 @@ func NewAuditController(
 		gemini:      gemini,
 		rules:       rules,
 	}
+}
+
+// SetAuditLogger attaches an optional append-only audit_logs writer.
+func (c *AuditController) SetAuditLogger(logger AuditLogger) {
+	c.auditLog = logger
+}
+
+// SetAISettingsStore attaches an optional per-company AI settings store.
+func (c *AuditController) SetAISettingsStore(store AISettingsStore) {
+	c.aiSettings = store
+}
+
+func (c *AuditController) resolveCompanyAI(ctx context.Context, companyID string) (*ai.GeminiClient, *ai.RuleBundle) {
+	client := c.gemini
+	rules := c.rules
+	if c.aiSettings == nil || companyID == "" {
+		return client, rules
+	}
+	settings, err := c.aiSettings.GetCompanyAISettings(ctx, companyID)
+	if err != nil || settings == nil {
+		return client, rules
+	}
+	if strings.TrimSpace(settings.GeminiAPIKey) != "" {
+		model := ""
+		if client != nil {
+			model = client.Model
+		}
+		var timeout time.Duration
+		retries := 1
+		if client != nil {
+			timeout = client.Timeout
+			retries = client.MaxRetries
+		}
+		client = ai.NewGeminiClient(settings.GeminiAPIKey, model, timeout, retries)
+	}
+	if settings.UseCustomRules && rules != nil {
+		cloned := *rules
+		cloned.SystemRules = models.BuildCustomSystemRules(rules.SystemRules, settings)
+		rules = &cloned
+	}
+	return client, rules
 }
 
 type runAuditRequest struct {
@@ -89,10 +134,26 @@ func (c *AuditController) RunAudit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	run, findings, err := c.auditSvc.RunAudit(r.Context(), *snapshot, ac.UserCode)
+	customGemini, customRules := c.resolveCompanyAI(r.Context(), ac.CompanyID)
+	run, findings, err := c.auditSvc.RunAuditWithConfig(r.Context(), *snapshot, ac.UserCode, customRules, customGemini)
 	if err != nil {
 		models.WriteJSON(w, http.StatusBadGateway, models.APIResponse{Success: false, Error: err.Error()})
 		return
+	}
+	if c.auditLog != nil {
+		_ = c.auditLog.Record(r.Context(), repositories.AuditLogEntry{
+			CompanyID:  ac.CompanyID,
+			ActorCode:  ac.UserCode,
+			Action:     "audit.run",
+			EntityType: "ai_audit_run",
+			EntityID:   run.ID,
+			Metadata: map[string]any{
+				"period_id":     run.PeriodID,
+				"data_sha256":   run.DataSHA256,
+				"rule_version":  run.RuleVersion,
+				"finding_count": len(findings),
+			},
+		})
 	}
 
 	models.WriteJSON(w, http.StatusCreated, models.APIResponse{
@@ -206,6 +267,19 @@ func (c *AuditController) UpdateFinding(w http.ResponseWriter, r *http.Request) 
 		models.WriteJSON(w, http.StatusNotFound, models.APIResponse{Success: false, Error: err.Error()})
 		return
 	}
+	if c.auditLog != nil {
+		_ = c.auditLog.Record(r.Context(), repositories.AuditLogEntry{
+			CompanyID:  ac.CompanyID,
+			ActorCode:  ac.UserCode,
+			Action:     "audit.finding_update",
+			EntityType: "ai_audit_finding",
+			EntityID:   findingID,
+			Metadata: map[string]any{
+				"status":        req.Status,
+				"reviewer_note": strings.TrimSpace(req.ReviewerNote),
+			},
+		})
+	}
 	models.WriteJSON(w, http.StatusOK, models.APIResponse{
 		Success: true,
 		Data: map[string]any{
@@ -222,7 +296,8 @@ func (c *AuditController) Chat(w http.ResponseWriter, r *http.Request) {
 		models.WriteJSON(w, http.StatusUnauthorized, models.APIResponse{Success: false, Error: "unauthorized"})
 		return
 	}
-	if c.gemini == nil || c.rules == nil {
+	effectiveGemini, effectiveRules := c.resolveCompanyAI(r.Context(), ac.CompanyID)
+	if effectiveGemini == nil || effectiveRules == nil {
 		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "AI chat is not configured"})
 		return
 	}
@@ -256,7 +331,7 @@ func (c *AuditController) Chat(w http.ResponseWriter, r *http.Request) {
 	prompt := "Jawab pertanyaan pengguna secara singkat, akurat, dan read-only HANYA berdasarkan konteks berikut:\n" +
 		string(rawCtx) + "\n\nPertanyaan: " + question
 
-	answer, err := c.gemini.GenerateChat(r.Context(), c.rules.SystemRules, prompt)
+	answer, err := effectiveGemini.GenerateChat(r.Context(), effectiveRules.SystemRules, prompt)
 	if err != nil {
 		models.WriteJSON(w, http.StatusBadGateway, models.APIResponse{Success: false, Error: err.Error()})
 		return
@@ -265,7 +340,7 @@ func (c *AuditController) Chat(w http.ResponseWriter, r *http.Request) {
 		Success: true,
 		Data: map[string]any{
 			"answer":        answer,
-			"rules_version": c.rules.Version,
+			"rules_version": effectiveRules.Version,
 		},
 	})
 }

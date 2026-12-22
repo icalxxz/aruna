@@ -28,6 +28,7 @@ func (r *PostgresJournalRepo) GetJournalByID(ctx context.Context, companyID, jou
 		return nil, fmt.Errorf("postgres pool is not initialized")
 	}
 
+	cid := pgCompanyID(companyID)
 	var entry models.JournalEntry
 	var rejectionReason *string
 	err := r.pool.QueryRow(ctx, `
@@ -35,7 +36,7 @@ func (r *PostgresJournalRepo) GetJournalByID(ctx context.Context, companyID, jou
 		       status, rejection_reason, reversal_of_id, created_by_code, created_at, updated_at
 		FROM journal_entries
 		WHERE company_id = $1 AND id = $2
-	`, companyID, journalID).Scan(
+	`, cid, journalID).Scan(
 		&entry.ID, &entry.CompanyID, &entry.PeriodID, &entry.JournalNumber,
 		&entry.EntryDate, &entry.Description, &entry.Status, &rejectionReason,
 		&entry.ReversalOfID, &entry.CreatedByCode, &entry.CreatedAt, &entry.UpdatedAt,
@@ -68,7 +69,7 @@ func (r *PostgresJournalRepo) ListJournals(ctx context.Context, companyID string
 		WHERE company_id = $1
 		ORDER BY entry_date DESC, created_at DESC
 		LIMIT 100
-	`, companyID)
+	`, pgCompanyID(companyID))
 	if err != nil {
 		return nil, fmt.Errorf("list journals: %w", err)
 	}
@@ -98,6 +99,12 @@ func (r *PostgresJournalRepo) CreateJournal(ctx context.Context, entry *models.J
 	if r == nil || r.pool == nil {
 		return fmt.Errorf("postgres pool is not initialized")
 	}
+
+	cid, err := ensureCompanyRow(ctx, r.pool, entry.CompanyID, "")
+	if err != nil {
+		return err
+	}
+	entry.CompanyID = cid
 
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -154,7 +161,7 @@ func (r *PostgresJournalRepo) UpdateJournalStatus(
 		UPDATE journal_entries
 		SET status = $3, rejection_reason = $4, updated_at = NOW()
 		WHERE company_id = $1 AND id = $2
-	`, companyID, journalID, status, reasonPtr)
+	`, pgCompanyID(companyID), journalID, status, reasonPtr)
 	if err != nil {
 		return fmt.Errorf("update journal status: %w", err)
 	}
@@ -182,7 +189,7 @@ func (r *PostgresJournalRepo) UpsertApproval(ctx context.Context, a models.Journ
 		              decision = EXCLUDED.decision,
 		              reason = EXCLUDED.reason,
 		              decided_at = NOW()
-	`, a.CompanyID, a.JournalID, a.ApproverRole, a.ApproverCode, a.Decision, reasonPtr)
+	`, pgCompanyID(a.CompanyID), a.JournalID, a.ApproverRole, a.ApproverCode, a.Decision, reasonPtr)
 	if err != nil {
 		return fmt.Errorf("upsert journal_approval: %w", err)
 	}
@@ -199,7 +206,7 @@ func (r *PostgresJournalRepo) ListApprovals(ctx context.Context, companyID, jour
 		SELECT id, company_id, journal_id, approver_role, approver_code, decision, reason, decided_at
 		FROM journal_approvals
 		WHERE company_id = $1 AND journal_id = $2
-	`, companyID, journalID)
+	`, pgCompanyID(companyID), journalID)
 	if err != nil {
 		return nil, fmt.Errorf("list journal_approvals: %w", err)
 	}
@@ -225,7 +232,7 @@ func (r *PostgresJournalRepo) listLines(ctx context.Context, companyID, journalI
 		SELECT id, company_id, journal_id, account_id, COALESCE(description, ''), debit::text, credit::text
 		FROM journal_lines
 		WHERE company_id = $1 AND journal_id = $2
-	`, companyID, journalID)
+	`, pgCompanyID(companyID), journalID)
 	if err != nil {
 		return nil, fmt.Errorf("list journal_lines: %w", err)
 	}

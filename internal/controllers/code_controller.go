@@ -6,17 +6,24 @@ import (
 
 	"backend/internal/middleware"
 	"backend/internal/models"
+	"backend/internal/repositories"
 	"backend/internal/services"
 )
 
 // CodeController handles company code rotation endpoints.
 type CodeController struct {
 	rotationSvc *services.CodeRotationService
+	auditLog    AuditLogger
 }
 
 // NewCodeController constructs a CodeController.
 func NewCodeController(rotationSvc *services.CodeRotationService) *CodeController {
 	return &CodeController{rotationSvc: rotationSvc}
+}
+
+// SetAuditLogger attaches an optional append-only audit_logs writer.
+func (c *CodeController) SetAuditLogger(logger AuditLogger) {
+	c.auditLog = logger
 }
 
 type rotateManualRequest struct {
@@ -50,6 +57,20 @@ func (c *CodeController) RotateManual(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		models.WriteJSON(w, http.StatusInternalServerError, models.APIResponse{Success: false, Error: err.Error()})
 		return
+	}
+	if c.auditLog != nil {
+		_ = c.auditLog.Record(r.Context(), repositories.AuditLogEntry{
+			CompanyID:  ac.CompanyID,
+			ActorCode:  ac.UserCode,
+			Action:     "code.rotate_manual",
+			EntityType: "code_rotation",
+			EntityID:   result.CycleID,
+			Metadata: map[string]any{
+				"rotation_type":   result.RotationType,
+				"recipient_count": result.RecipientCount,
+				"sent_count":      result.SentCount,
+			},
+		})
 	}
 
 	models.WriteJSON(w, http.StatusOK, models.APIResponse{Success: true, Data: result})

@@ -28,6 +28,7 @@ func (r *PostgresCashflowRepo) GetQuarterlyCashflow(ctx context.Context, company
 	if r == nil || r.pool == nil {
 		return nil, fmt.Errorf("postgres pool is not initialized")
 	}
+	cid := pgCompanyID(companyID)
 
 	var openingStr string
 	err := r.pool.QueryRow(ctx, `
@@ -35,7 +36,7 @@ func (r *PostgresCashflowRepo) GetQuarterlyCashflow(ctx context.Context, company
 		FROM period_balances pb
 		JOIN accounts a ON a.id = pb.account_id AND a.company_id = pb.company_id
 		WHERE pb.company_id = $1 AND pb.period_id = $2 AND a.is_cash_account = TRUE
-	`, companyID, periodID).Scan(&openingStr)
+	`, cid, periodID).Scan(&openingStr)
 	if err != nil {
 		return nil, fmt.Errorf("query opening cash: %w", err)
 	}
@@ -56,7 +57,7 @@ func (r *PostgresCashflowRepo) GetQuarterlyCashflow(ctx context.Context, company
 		  AND je.period_id = $2
 		  AND je.status = 'posted'
 		  AND a.is_cash_account = TRUE
-	`, companyID, periodID).Scan(&inflowStr, &outflowStr)
+	`, cid, periodID).Scan(&inflowStr, &outflowStr)
 	if err != nil {
 		return nil, fmt.Errorf("query period cashflow: %w", err)
 	}
@@ -79,7 +80,7 @@ func (r *PostgresCashflowRepo) GetQuarterlyCashflow(ctx context.Context, company
 		  AND je.status = 'posted'
 		  AND a.is_cash_account = TRUE
 		ORDER BY je.id::text ASC
-	`, companyID, periodID)
+	`, cid, periodID)
 	if err != nil {
 		return nil, fmt.Errorf("query cashflow tx ids: %w", err)
 	}

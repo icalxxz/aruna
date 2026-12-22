@@ -10,6 +10,7 @@ import (
 	"backend/internal/ai"
 	"backend/internal/middleware"
 	"backend/internal/models"
+	"backend/internal/repositories"
 	"backend/internal/services"
 	"backend/internal/utils"
 )
@@ -27,10 +28,12 @@ type NarrativeGenerator interface {
 
 // ForecastController exposes POST /api/v1/forecasts/1q and GET /api/v1/forecasts/{id}.
 type ForecastController struct {
-	rules     *ai.RuleBundle
-	modelName string
-	generator NarrativeGenerator
-	store     ForecastStore
+	rules      *ai.RuleBundle
+	modelName  string
+	generator  NarrativeGenerator
+	store      ForecastStore
+	aiSettings AISettingsStore
+	auditLog   AuditLogger
 }
 
 // NewForecastController constructs a ForecastController.
@@ -41,6 +44,16 @@ func NewForecastController(rules *ai.RuleBundle, modelName string, generator Nar
 		generator: generator,
 		store:     store,
 	}
+}
+
+// SetAuditLogger attaches an optional append-only audit_logs writer.
+func (c *ForecastController) SetAuditLogger(logger AuditLogger) {
+	c.auditLog = logger
+}
+
+// SetAISettingsStore attaches an optional per-company AI settings store.
+func (c *ForecastController) SetAISettingsStore(store AISettingsStore) {
+	c.aiSettings = store
 }
 
 type createForecastRequest struct {
@@ -121,11 +134,23 @@ func (c *ForecastController) Create1Q(w http.ResponseWriter, r *http.Request) {
 	scenariosJSON, _ := json.Marshal(result.Scenarios)
 
 	narrativeText := "Narasi AI tidak tersedia; gunakan angka simulasi deterministik di atas sebagai estimasi."
-	if c.generator != nil {
+	effectiveGenerator := c.generator
+	effectiveSystemRules := c.rules.SystemRules
+	if c.aiSettings != nil {
+		if settings, sErr := c.aiSettings.GetCompanyAISettings(r.Context(), ac.CompanyID); sErr == nil && settings != nil {
+			if strings.TrimSpace(settings.GeminiAPIKey) != "" {
+				effectiveGenerator = ai.NewGeminiClient(settings.GeminiAPIKey, c.modelName, 45*time.Second, 1)
+			}
+			if settings.UseCustomRules {
+				effectiveSystemRules = models.BuildCustomSystemRules(c.rules.SystemRules, settings)
+			}
+		}
+	}
+	if effectiveGenerator != nil {
 		prompt := "Berikan ringkasan naratif singkat (Bahasa Indonesia) mengenai proyeksi arus kas 1Q berikut. " +
 			"WAJIB tandai sebagai ESTIMASI / SKENARIO (conservative, base, optimistic) dan JANGAN mengubah angka:\n" +
 			string(scenariosJSON)
-		if text, genErr := c.generator.GenerateChat(r.Context(), c.rules.SystemRules, prompt); genErr == nil && strings.TrimSpace(text) != "" {
+		if text, genErr := effectiveGenerator.GenerateChat(r.Context(), effectiveSystemRules, prompt); genErr == nil && strings.TrimSpace(text) != "" {
 			narrativeText = text
 		}
 	}
@@ -157,6 +182,21 @@ func (c *ForecastController) Create1Q(w http.ResponseWriter, r *http.Request) {
 			models.WriteJSON(w, http.StatusInternalServerError, models.APIResponse{Success: false, Error: err.Error()})
 			return
 		}
+	}
+
+	if c.auditLog != nil {
+		_ = c.auditLog.Record(r.Context(), repositories.AuditLogEntry{
+			CompanyID:  ac.CompanyID,
+			ActorCode:  ac.UserCode,
+			Action:     "forecast.create_1q",
+			EntityType: "ai_forecast_run",
+			EntityID:   run.ID,
+			Metadata: map[string]any{
+				"period_id":    run.PeriodID,
+				"horizon_days": run.HorizonDays,
+				"data_sha256":  run.DataSHA256,
+			},
+		})
 	}
 
 	models.WriteJSON(w, http.StatusCreated, models.APIResponse{

@@ -25,7 +25,13 @@ func (r *PostgresForecastRepo) SaveForecastRun(ctx context.Context, run *models.
 		return fmt.Errorf("postgres pool is not initialized")
 	}
 
-	err := r.pool.QueryRow(ctx, `
+	cid, err := ensureCompanyRow(ctx, r.pool, run.CompanyID, "")
+	if err != nil {
+		return err
+	}
+	run.CompanyID = cid
+
+	err = r.pool.QueryRow(ctx, `
 		INSERT INTO ai_forecast_runs
 		    (company_id, period_id, horizon_days, is_estimate, label, data_sha256, rule_version, rules_sha256,
 		     model_name, baseline_json, scenarios_json, narrative_json, triggered_by_code)
@@ -55,7 +61,7 @@ func (r *PostgresForecastRepo) GetForecastRunByID(ctx context.Context, companyID
 		       narrative_json, triggered_by_code, created_at
 		FROM ai_forecast_runs
 		WHERE company_id = $1 AND id = $2
-	`, companyID, forecastID).Scan(
+	`, pgCompanyID(companyID), forecastID).Scan(
 		&run.ID, &run.CompanyID, &run.PeriodID, &run.HorizonDays, &run.IsEstimate,
 		&run.Label, &run.DataSHA256, &run.RuleVersion, &run.RulesSHA256, &run.ModelName,
 		&run.BaselineJSON, &run.ScenariosJSON, &run.NarrativeJSON, &run.TriggeredByCode,

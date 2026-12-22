@@ -28,6 +28,12 @@ func (r *PostgresAuditRepo) SaveAuditRun(ctx context.Context, run *models.AuditR
 		return fmt.Errorf("postgres pool is not initialized")
 	}
 
+	cid, err := ensureCompanyRow(ctx, r.pool, run.CompanyID, "")
+	if err != nil {
+		return err
+	}
+	run.CompanyID = cid
+
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
@@ -77,6 +83,7 @@ func (r *PostgresAuditRepo) ListAuditRuns(ctx context.Context, companyID, period
 
 	var rows pgx.Rows
 	var err error
+	cid := pgCompanyID(companyID)
 	if strings.TrimSpace(periodID) != "" {
 		rows, err = r.pool.Query(ctx, `
 			SELECT id, company_id, period_id, data_sha256, rule_version, rules_sha256, model_name, summary_json, triggered_by_code, created_at
@@ -84,7 +91,7 @@ func (r *PostgresAuditRepo) ListAuditRuns(ctx context.Context, companyID, period
 			WHERE company_id = $1 AND period_id = $2
 			ORDER BY created_at DESC
 			LIMIT 50
-		`, companyID, periodID)
+		`, cid, periodID)
 	} else {
 		rows, err = r.pool.Query(ctx, `
 			SELECT id, company_id, period_id, data_sha256, rule_version, rules_sha256, model_name, summary_json, triggered_by_code, created_at
@@ -92,7 +99,7 @@ func (r *PostgresAuditRepo) ListAuditRuns(ctx context.Context, companyID, period
 			WHERE company_id = $1
 			ORDER BY created_at DESC
 			LIMIT 50
-		`, companyID)
+		`, cid)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("list ai_audit_runs: %w", err)
@@ -120,12 +127,13 @@ func (r *PostgresAuditRepo) GetAuditRunByID(ctx context.Context, companyID, runI
 		return nil, nil, fmt.Errorf("postgres pool is not initialized")
 	}
 
+	cid := pgCompanyID(companyID)
 	var run models.AuditRun
 	err := r.pool.QueryRow(ctx, `
 		SELECT id, company_id, period_id, data_sha256, rule_version, rules_sha256, model_name, summary_json, triggered_by_code, created_at
 		FROM ai_audit_runs
 		WHERE company_id = $1 AND id = $2
-	`, companyID, runID).Scan(
+	`, cid, runID).Scan(
 		&run.ID, &run.CompanyID, &run.PeriodID, &run.DataSHA256,
 		&run.RuleVersion, &run.RulesSHA256, &run.ModelName,
 		&run.SummaryJSON, &run.TriggeredByCode, &run.CreatedAt,
@@ -154,7 +162,7 @@ func (r *PostgresAuditRepo) ListFindings(ctx context.Context, companyID, runID, 
 		FROM ai_audit_findings
 		WHERE company_id = $1
 	`
-	args := []any{companyID}
+	args := []any{pgCompanyID(companyID)}
 	idx := 2
 	if strings.TrimSpace(runID) != "" {
 		query += fmt.Sprintf(" AND run_id = $%d", idx)
@@ -218,7 +226,7 @@ func (r *PostgresAuditRepo) UpdateFindingStatus(
 		UPDATE ai_audit_findings
 		SET status = $3, reviewer_note = $4, reviewed_by_code = $5, updated_at = NOW()
 		WHERE company_id = $1 AND id = $2
-	`, companyID, findingID, status, note, reviewerCode)
+	`, pgCompanyID(companyID), findingID, status, note, reviewerCode)
 	if err != nil {
 		return fmt.Errorf("update ai_audit_finding: %w", err)
 	}

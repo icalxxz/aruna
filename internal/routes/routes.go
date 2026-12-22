@@ -27,10 +27,16 @@ type Dependencies struct {
 	AuthController     *controllers.AuthController
 	CodeController     *controllers.CodeController
 	MemberController   *controllers.MemberController
+	WorkspaceOpsController *controllers.WorkspaceOpsController
 	JournalController  *controllers.JournalController
 	CashflowController *controllers.CashflowController
-	AuditController    *controllers.AuditController
-	ForecastController *controllers.ForecastController
+	AuditController             *controllers.AuditController
+	AISettingsController        *controllers.AISettingsController
+	ForecastController          *controllers.ForecastController
+	SubledgerMasterController   *controllers.SubledgerMasterController
+	SubledgerDocController      *controllers.SubledgerDocController
+	SubledgerTreasuryController *controllers.SubledgerTreasuryController
+	SubledgerAssetController    *controllers.SubledgerAssetController
 }
 
 // NewRouter registers health, status, and foundational /api/v1 endpoints.
@@ -115,18 +121,53 @@ func NewRouter(deps Dependencies) http.Handler {
 
 	// Auth & Membership
 	if deps.AuthController != nil {
+		mux.HandleFunc("POST /api/v1/auth/check-availability", deps.AuthController.CheckAvailability)
 		mux.HandleFunc("POST /api/v1/auth/bootstrap", deps.AuthController.Bootstrap)
+		mux.HandleFunc("POST /api/v1/auth/operator/verify", deps.AuthController.VerifyOperator)
+		mux.HandleFunc("POST /api/v1/auth/forgot-password/verify", deps.AuthController.VerifyForgotPassword)
+		mux.HandleFunc("POST /api/v1/auth/forgot-password/reset", deps.AuthController.ResetPassword)
 		mux.HandleFunc("POST /api/v1/members/join", deps.AuthController.Join)
 	} else {
+		mux.HandleFunc("POST /api/v1/auth/check-availability", notImplemented("auth/check-availability"))
 		mux.HandleFunc("POST /api/v1/auth/bootstrap", notImplemented("auth/bootstrap"))
+		mux.HandleFunc("POST /api/v1/auth/operator/verify", notImplemented("auth/operator/verify"))
+		mux.HandleFunc("POST /api/v1/auth/forgot-password/verify", notImplemented("auth/forgot-password/verify"))
+		mux.HandleFunc("POST /api/v1/auth/forgot-password/reset", notImplemented("auth/forgot-password/reset"))
 		mux.HandleFunc("POST /api/v1/members/join", notImplemented("members/join"))
 	}
 	if deps.MemberController != nil {
+		mux.Handle("GET /api/v1/members", adminOnly(deps.MemberController.ListMembers))
+		mux.Handle("POST /api/v1/members/approve-by-email", adminOnly(deps.MemberController.ApproveMemberByEmail))
+		mux.Handle("DELETE /api/v1/members/by-email", adminOnly(deps.MemberController.RevokeMemberByEmail))
 		mux.Handle("POST /api/v1/members/{uid}/approve", adminOnly(deps.MemberController.ApproveMember))
 		mux.Handle("DELETE /api/v1/members/{uid}", adminOnly(deps.MemberController.RevokeMember))
+		mux.Handle("PATCH /api/v1/profile", middleware.FirebaseAuth(deps.Verifier)(middleware.RequireRoles(models.RoleAdmin, models.RoleSupervisor, models.RoleStaff)(http.HandlerFunc(deps.MemberController.UpdateMyProfile))))
 	} else {
+		mux.HandleFunc("GET /api/v1/members", notImplemented("members/list"))
+		mux.HandleFunc("POST /api/v1/members/approve-by-email", notImplemented("members/approve-by-email"))
+		mux.HandleFunc("DELETE /api/v1/members/by-email", notImplemented("members/revoke-by-email"))
 		mux.HandleFunc("POST /api/v1/members/{uid}/approve", notImplemented("members/approve"))
 		mux.HandleFunc("DELETE /api/v1/members/{uid}", notImplemented("members/revoke"))
+		mux.HandleFunc("PATCH /api/v1/profile", notImplemented("profile/update"))
+	}
+	if deps.WorkspaceOpsController != nil {
+		allActive := func(h http.HandlerFunc) http.Handler {
+			return middleware.FirebaseAuth(deps.Verifier)(middleware.RequireRoles(models.RoleAdmin, models.RoleSupervisor, models.RoleStaff)(h))
+		}
+		mux.Handle("GET /api/v1/profile/name-request", allActive(deps.WorkspaceOpsController.GetMyNameRequest))
+		mux.Handle("POST /api/v1/profile/name-request", allActive(deps.WorkspaceOpsController.RequestNameChange))
+		mux.Handle("GET /api/v1/members/name-requests", adminOnly(deps.WorkspaceOpsController.ListNameChangeRequests))
+		mux.Handle("POST /api/v1/members/name-requests/{id}/review", adminOnly(deps.WorkspaceOpsController.ReviewNameChangeRequest))
+
+		mux.Handle("GET /api/v1/tasks", allActive(deps.WorkspaceOpsController.ListTasks))
+		mux.Handle("POST /api/v1/tasks", adminOnly(deps.WorkspaceOpsController.CreateTask))
+		mux.Handle("POST /api/v1/tasks/{id}/warn", adminOnly(deps.WorkspaceOpsController.WarnTask))
+		mux.Handle("POST /api/v1/tasks/{id}/submit", allActive(deps.WorkspaceOpsController.SubmitTask))
+		mux.Handle("POST /api/v1/tasks/{id}/review", adminOnly(deps.WorkspaceOpsController.ReviewTask))
+
+		mux.Handle("GET /api/v1/notifications", allActive(deps.WorkspaceOpsController.ListNotifications))
+		mux.Handle("PATCH /api/v1/notifications/{id}/read", allActive(deps.WorkspaceOpsController.MarkNotificationRead))
+		mux.Handle("POST /api/v1/notifications/read-all", allActive(deps.WorkspaceOpsController.MarkAllNotificationsRead))
 	}
 	if deps.CodeController != nil {
 		mux.Handle("POST /api/v1/codes/rotate-manual", adminOnly(deps.CodeController.RotateManual))
@@ -137,6 +178,18 @@ func NewRouter(deps Dependencies) http.Handler {
 	// Journals & Cashflow
 	withRoles := func(h http.HandlerFunc, roles ...models.Role) http.Handler {
 		return middleware.FirebaseAuth(deps.Verifier)(middleware.RequireRoles(roles...)(h))
+	}
+	withRolesAndStaffScope := func(h http.HandlerFunc, scope models.Scope, roles ...models.Role) http.Handler {
+		return middleware.FirebaseAuth(deps.Verifier)(middleware.RequireRoles(roles...)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if ac, ok := middleware.GetAuthContext(r.Context()); ok && ac.Role == models.RoleStaff && !ac.HasScope(scope) {
+				models.WriteJSON(w, http.StatusForbidden, models.APIResponse{
+					Success: false,
+					Error:   "insufficient scope permissions",
+				})
+				return
+			}
+			h.ServeHTTP(w, r)
+		})))
 	}
 	if deps.JournalController != nil {
 		mux.Handle("GET /api/v1/journals", withRoles(deps.JournalController.List, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
@@ -173,12 +226,64 @@ func NewRouter(deps Dependencies) http.Handler {
 		mux.HandleFunc("PATCH /api/v1/audits/findings/{finding_id}", notImplemented("audits/finding-update"))
 		mux.HandleFunc("POST /api/v1/ai/chat", notImplemented("ai/chat"))
 	}
+	if deps.AISettingsController != nil {
+		mux.Handle("GET /api/v1/ai/settings", withRoles(deps.AISettingsController.GetSettings, models.RoleAdmin, models.RoleSupervisor))
+		mux.Handle("PUT /api/v1/ai/settings", adminOnly(deps.AISettingsController.UpdateSettings))
+		mux.Handle("DELETE /api/v1/ai/settings/rules", adminOnly(deps.AISettingsController.ResetCustomRules))
+	} else {
+		mux.HandleFunc("GET /api/v1/ai/settings", notImplemented("ai/settings/get"))
+		mux.HandleFunc("PUT /api/v1/ai/settings", notImplemented("ai/settings/update"))
+		mux.HandleFunc("DELETE /api/v1/ai/settings/rules", notImplemented("ai/settings/reset"))
+	}
 	if deps.ForecastController != nil {
 		mux.Handle("POST /api/v1/forecasts/1q", withRoles(deps.ForecastController.Create1Q, models.RoleAdmin, models.RoleSupervisor))
 		mux.Handle("GET /api/v1/forecasts/{id}", withRoles(deps.ForecastController.GetByID, models.RoleAdmin, models.RoleSupervisor))
 	} else {
 		mux.HandleFunc("POST /api/v1/forecasts/1q", notImplemented("forecasts/1q"))
 		mux.HandleFunc("GET /api/v1/forecasts/{id}", notImplemented("forecasts/detail"))
+	}
+
+	// Sub-Ledger Master Data
+	if deps.SubledgerMasterController != nil {
+		mux.Handle("GET /api/v1/parties", withRoles(deps.SubledgerMasterController.ListParties, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
+		mux.Handle("POST /api/v1/parties", adminOnly(deps.SubledgerMasterController.CreateParty))
+		mux.Handle("PATCH /api/v1/parties/{id}", adminOnly(deps.SubledgerMasterController.UpdateParty))
+		mux.Handle("GET /api/v1/dimensions", withRoles(deps.SubledgerMasterController.ListDimensions, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
+		mux.Handle("POST /api/v1/dimensions", adminOnly(deps.SubledgerMasterController.CreateDimension))
+		mux.Handle("GET /api/v1/tax-codes", withRoles(deps.SubledgerMasterController.ListTaxCodes, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
+		mux.Handle("POST /api/v1/tax-codes", adminOnly(deps.SubledgerMasterController.CreateTaxCode))
+		mux.Handle("GET /api/v1/fx-rates", withRoles(deps.SubledgerMasterController.ListFXRates, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
+		mux.Handle("POST /api/v1/fx-rates", adminOnly(deps.SubledgerMasterController.CreateFXRate))
+	}
+
+	// Sub-Ledger AR/AP Documents & Attachments
+	if deps.SubledgerDocController != nil {
+		mux.Handle("GET /api/v1/documents", withRoles(deps.SubledgerDocController.ListDocuments, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
+		mux.Handle("GET /api/v1/documents/{id}", withRoles(deps.SubledgerDocController.GetDocument, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
+		mux.Handle("POST /api/v1/documents", withRoles(deps.SubledgerDocController.CreateDocument, models.RoleAdmin, models.RoleStaff))
+		mux.Handle("PATCH /api/v1/documents/{id}/status", withRoles(deps.SubledgerDocController.UpdateDocumentStatus, models.RoleAdmin, models.RoleStaff))
+		mux.Handle("GET /api/v1/attachments", withRoles(deps.SubledgerDocController.ListAttachments, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
+		mux.Handle("POST /api/v1/attachments", withRoles(deps.SubledgerDocController.CreateAttachment, models.RoleAdmin, models.RoleStaff))
+	}
+
+	// Sub-Ledger Treasury (Payments, Allocations, Bank & Reconciliation)
+	if deps.SubledgerTreasuryController != nil {
+		mux.Handle("GET /api/v1/payments", withRolesAndStaffScope(deps.SubledgerTreasuryController.ListPayments, models.ScopeTreasury, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
+		mux.Handle("POST /api/v1/payments", withRolesAndStaffScope(deps.SubledgerTreasuryController.CreatePayment, models.ScopeTreasury, models.RoleAdmin, models.RoleStaff))
+		mux.Handle("POST /api/v1/payments/{id}/allocations", withRolesAndStaffScope(deps.SubledgerTreasuryController.AllocatePayment, models.ScopeTreasury, models.RoleAdmin, models.RoleStaff))
+		mux.Handle("GET /api/v1/bank-accounts", withRolesAndStaffScope(deps.SubledgerTreasuryController.ListBankAccounts, models.ScopeTreasury, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
+		mux.Handle("POST /api/v1/bank-accounts", withRolesAndStaffScope(deps.SubledgerTreasuryController.CreateBankAccount, models.ScopeTreasury, models.RoleAdmin, models.RoleStaff))
+		mux.Handle("GET /api/v1/bank-transactions", withRolesAndStaffScope(deps.SubledgerTreasuryController.ListBankTransactions, models.ScopeTreasury, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
+		mux.Handle("POST /api/v1/bank-transactions", withRolesAndStaffScope(deps.SubledgerTreasuryController.CreateBankTransaction, models.ScopeTreasury, models.RoleAdmin, models.RoleStaff))
+		mux.Handle("POST /api/v1/reconciliations", withRolesAndStaffScope(deps.SubledgerTreasuryController.CreateReconciliationMatch, models.ScopeTreasury, models.RoleAdmin, models.RoleStaff))
+	}
+
+	// Sub-Ledger Fixed Assets & Depreciation
+	if deps.SubledgerAssetController != nil {
+		mux.Handle("GET /api/v1/fixed-assets", withRolesAndStaffScope(deps.SubledgerAssetController.ListFixedAssets, models.ScopeAssets, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
+		mux.Handle("POST /api/v1/fixed-assets", withRolesAndStaffScope(deps.SubledgerAssetController.CreateFixedAsset, models.ScopeAssets, models.RoleAdmin, models.RoleStaff))
+		mux.Handle("GET /api/v1/fixed-assets/{id}/depreciations", withRolesAndStaffScope(deps.SubledgerAssetController.ListDepreciationEntries, models.ScopeAssets, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
+		mux.Handle("POST /api/v1/fixed-assets/{id}/depreciations", withRolesAndStaffScope(deps.SubledgerAssetController.CreateDepreciationEntry, models.ScopeAssets, models.RoleAdmin, models.RoleStaff))
 	}
 
 	return middleware.Logger(middleware.CORS(mux))

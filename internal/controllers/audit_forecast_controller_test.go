@@ -42,7 +42,9 @@ func TestForecastControllerCreate1Q(t *testing.T) {
 		t.Fatalf("LoadRules failed: %v", err)
 	}
 	store := &stubForecastStore{}
+	auditLog := &stubAuditLogger{}
 	ctrl := NewForecastController(rules, "gemini-2.5-flash", stubNarrativeGen{reply: "ESTIMASI: arus kas stabil."}, store)
+	ctrl.SetAuditLogger(auditLog)
 	admin := &models.AuthContext{CompanyID: "comp-1", UserCode: "ADM-1", Role: models.RoleAdmin, Status: models.MemberStatusActive}
 
 	body := `{"period_id":"2026-Q4","opening_cash":"100000.00","scheduled_ar":"50000.00","scheduled_ap":"30000.00","fixed_opex":"20000.00"}`
@@ -56,6 +58,9 @@ func TestForecastControllerCreate1Q(t *testing.T) {
 	}
 	if store.saved == nil || !store.saved.IsEstimate || store.saved.ID != "fc-1" {
 		t.Fatalf("unexpected saved forecast: %+v", store.saved)
+	}
+	if len(auditLog.entries) != 1 || auditLog.entries[0].Action != "forecast.create_1q" || auditLog.entries[0].EntityID != "fc-1" {
+		t.Fatalf("expected 1 forecast.create_1q audit log, got %+v", auditLog.entries)
 	}
 }
 
@@ -82,7 +87,9 @@ func (s *stubAuditQueryStore) UpdateFindingStatus(_ context.Context, _, _ string
 
 func TestAuditControllerUpdateFinding(t *testing.T) {
 	store := &stubAuditQueryStore{}
+	auditLog := &stubAuditLogger{}
 	ctrl := NewAuditController(nil, nil, store, nil, nil)
+	ctrl.SetAuditLogger(auditLog)
 	sup := &models.AuthContext{CompanyID: "comp-1", UserCode: "SUP-1", Role: models.RoleSupervisor, Status: models.MemberStatusActive}
 
 	req := httptest.NewRequest(http.MethodPatch, "/api/v1/audits/findings/f-1", bytes.NewBufferString(`{"status":"acknowledged","reviewer_note":"Sedang dicek"}`))
@@ -96,6 +103,9 @@ func TestAuditControllerUpdateFinding(t *testing.T) {
 	}
 	if store.updatedStatus != models.FindingAcknowledged {
 		t.Errorf("expected acknowledged, got %q", store.updatedStatus)
+	}
+	if len(auditLog.entries) != 1 || auditLog.entries[0].Action != "audit.finding_update" || auditLog.entries[0].EntityID != "f-1" {
+		t.Fatalf("expected 1 audit.finding_update audit log, got %+v", auditLog.entries)
 	}
 
 	// Reject invalid status

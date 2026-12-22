@@ -46,10 +46,29 @@ func (s *AuditService) RunAudit(
 	snapshot models.QuarterlyCashflow,
 	triggeredByCode string,
 ) (*models.AuditRun, []models.AuditFinding, error) {
-	if s == nil || s.rules == nil {
+	return s.RunAuditWithConfig(ctx, snapshot, triggeredByCode, nil, nil)
+}
+
+// RunAuditWithConfig executes a grounded audit using optional per-company custom rules and generator.
+func (s *AuditService) RunAuditWithConfig(
+	ctx context.Context,
+	snapshot models.QuarterlyCashflow,
+	triggeredByCode string,
+	customRules *ai.RuleBundle,
+	customGenerator AuditGenerator,
+) (*models.AuditRun, []models.AuditFinding, error) {
+	rules := s.rules
+	if customRules != nil {
+		rules = customRules
+	}
+	generator := s.generator
+	if customGenerator != nil {
+		generator = customGenerator
+	}
+	if s == nil || rules == nil {
 		return nil, nil, fmt.Errorf("AI rule bundle not loaded")
 	}
-	if s.generator == nil {
+	if generator == nil {
 		return nil, nil, fmt.Errorf("AI generator not configured")
 	}
 	if snapshot.DataSHA256 == "" {
@@ -62,7 +81,7 @@ func (s *AuditService) RunAudit(
 	}
 
 	promptPayload, err := json.Marshal(map[string]any{
-		"rule_version":          s.rules.Version,
+		"rule_version":          rules.Version,
 		"data_sha256":           snapshot.DataSHA256,
 		"period_id":             snapshot.PeriodID,
 		"opening_cash":          snapshot.OpeningCash.String(),
@@ -80,14 +99,14 @@ func (s *AuditService) RunAudit(
 		"Kembalikan JSON sesuai response_schema.json tanpa mengarang ID atau mengubah angka:\n" +
 		string(promptPayload)
 
-	out, err := s.generator.GenerateAudit(ctx, s.rules, prompt)
+	out, err := generator.GenerateAudit(ctx, rules, prompt)
 	if err != nil {
 		return nil, nil, fmt.Errorf("generate audit: %w", err)
 	}
 
 	// Hard anti-hallucination gate before persistence
 	if err := ai.VerifyAuditOutput(*out, ai.VerificationInput{
-		ExpectedRuleVersion: s.rules.Version,
+		ExpectedRuleVersion: rules.Version,
 		ExpectedDataSHA256:  snapshot.DataSHA256,
 		ExpectedNetCashflow: snapshot.NetCashflow,
 		AllowedTxIDs:        allowed,

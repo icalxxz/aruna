@@ -98,8 +98,12 @@ func main() {
 	}
 	rotationSvc := services.NewCodeRotationService(cfg.CodePepper, cfg.RoutineCodeRotationDays, emailService, logStore)
 	authCtrl := controllers.NewAuthController(rawVerifier, onboardingStore, memberCache, cfg.CodePepper, cfg.RoutineCodeRotationDays)
+	if verifier != nil {
+		authCtrl.SetPasswordUpdater(verifier)
+	}
 	codeCtrl := controllers.NewCodeController(rotationSvc)
 	memberCtrl := controllers.NewMemberController(memberStore, memberCache)
+	workspaceOpsCtrl := controllers.NewWorkspaceOpsController(memberRepo)
 
 	// Start background scheduler for routine 7-day code rotation when Firestore is active.
 	schedCtx, cancelSched := context.WithCancel(context.Background())
@@ -115,6 +119,10 @@ func main() {
 	var auditStore services.AuditStore
 	var auditQueryStore controllers.AuditQueryStore
 	var forecastStore controllers.ForecastStore
+	var subledgerMasterStore controllers.SubledgerMasterStore
+	var subledgerDocStore controllers.SubledgerDocStore
+	var subledgerTreasuryStore controllers.SubledgerTreasuryStore
+	var subledgerAssetStore controllers.SubledgerAssetStore
 	if dbPool != nil {
 		journalRepo = repositories.NewPostgresJournalRepo(dbPool)
 		cashflowRepo = repositories.NewPostgresCashflowRepo(dbPool)
@@ -122,33 +130,67 @@ func main() {
 		auditStore = pgAuditRepo
 		auditQueryStore = pgAuditRepo
 		forecastStore = repositories.NewPostgresForecastRepo(dbPool)
+		subledgerMasterStore = repositories.NewPostgresSubledgerMasterRepo(dbPool)
+		opsRepo := repositories.NewPostgresSubledgerOpsRepo(dbPool)
+		subledgerDocStore = opsRepo
+		subledgerTreasuryStore = opsRepo
+		subledgerAssetStore = opsRepo
 	}
 	journalSvc := services.NewJournalService(journalRepo)
 	journalCtrl := controllers.NewJournalController(journalSvc)
-	if dbPool != nil {
-		journalCtrl.SetAuditLogger(repositories.NewPostgresAuditLogRepo(dbPool))
-	}
 	cashflowSvc := services.NewCashflowService(cashflowRepo)
 	cashflowCtrl := controllers.NewCashflowController(cashflowSvc)
 	auditSvc := services.NewAuditService(rules, cfg.AIModel, geminiClient, auditStore)
 	auditCtrl := controllers.NewAuditController(auditSvc, cashflowSvc, auditQueryStore, geminiClient, rules)
+	aiSettingsCtrl := controllers.NewAISettingsController(memberRepo, cfg.GeminiAPIKey != "")
 	forecastCtrl := controllers.NewForecastController(rules, cfg.AIModel, geminiClient, forecastStore)
+	if memberRepo != nil {
+		auditCtrl.SetAISettingsStore(memberRepo)
+		forecastCtrl.SetAISettingsStore(memberRepo)
+	}
+	subledgerMasterCtrl := controllers.NewSubledgerMasterController(subledgerMasterStore)
+	subledgerDocCtrl := controllers.NewSubledgerDocController(subledgerDocStore)
+	subledgerTreasuryCtrl := controllers.NewSubledgerTreasuryController(subledgerTreasuryStore)
+	subledgerTreasuryCtrl.SetJournalCreator(journalSvc)
+	subledgerAssetCtrl := controllers.NewSubledgerAssetController(subledgerAssetStore)
+	if dbPool != nil {
+		companyRepo := repositories.NewPostgresCompanyRepo(dbPool)
+		auditLogRepo := repositories.NewPostgresAuditLogRepo(dbPool)
+		authCtrl.SetCompanySyncer(companyRepo)
+		authCtrl.SetAuditLogger(auditLogRepo)
+		journalCtrl.SetAuditLogger(auditLogRepo)
+		memberCtrl.SetAuditLogger(auditLogRepo)
+		codeCtrl.SetAuditLogger(auditLogRepo)
+		auditCtrl.SetAuditLogger(auditLogRepo)
+		aiSettingsCtrl.SetAuditLogger(auditLogRepo)
+		forecastCtrl.SetAuditLogger(auditLogRepo)
+		subledgerMasterCtrl.SetAuditLogger(auditLogRepo)
+		subledgerDocCtrl.SetAuditLogger(auditLogRepo)
+		subledgerTreasuryCtrl.SetAuditLogger(auditLogRepo)
+		subledgerAssetCtrl.SetAuditLogger(auditLogRepo)
+	}
 
 	handler := routes.NewRouter(routes.Dependencies{
-		Config:             cfg,
-		DB:                 dbPool,
-		AIRules:            rules,
-		GeminiClient:       geminiClient,
-		EmailService:       emailService,
-		MemberCache:        memberCache,
-		Verifier:           middlewareVerifier,
-		AuthController:     authCtrl,
-		CodeController:     codeCtrl,
-		MemberController:   memberCtrl,
-		JournalController:  journalCtrl,
-		CashflowController: cashflowCtrl,
-		AuditController:    auditCtrl,
-		ForecastController: forecastCtrl,
+		Config:                      cfg,
+		DB:                          dbPool,
+		AIRules:                     rules,
+		GeminiClient:                geminiClient,
+		EmailService:                emailService,
+		MemberCache:                 memberCache,
+		Verifier:                    middlewareVerifier,
+		AuthController:              authCtrl,
+		CodeController:              codeCtrl,
+		MemberController:            memberCtrl,
+		WorkspaceOpsController:      workspaceOpsCtrl,
+		JournalController:           journalCtrl,
+		CashflowController:          cashflowCtrl,
+		AuditController:             auditCtrl,
+		AISettingsController:        aiSettingsCtrl,
+		ForecastController:          forecastCtrl,
+		SubledgerMasterController:   subledgerMasterCtrl,
+		SubledgerDocController:      subledgerDocCtrl,
+		SubledgerTreasuryController: subledgerTreasuryCtrl,
+		SubledgerAssetController:    subledgerAssetCtrl,
 	})
 
 	srv := &http.Server{

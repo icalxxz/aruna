@@ -45,10 +45,14 @@ func (r *PostgresAuditLogRepo) Record(ctx context.Context, entry AuditLogEntry) 
 	if entry.EntityID != "" {
 		entityID = &entry.EntityID
 	}
+	cid, err := ensureCompanyRow(ctx, r.pool, entry.CompanyID, "")
+	if err != nil {
+		return err
+	}
 	_, err = r.pool.Exec(ctx, `
 		INSERT INTO audit_logs (company_id, actor_code, action, entity_type, entity_id, metadata)
 		VALUES ($1, $2, $3, $4, $5, $6::jsonb)
-	`, entry.CompanyID, entry.ActorCode, entry.Action, entry.EntityType, entityID, string(metaJSON))
+	`, cid, entry.ActorCode, entry.Action, entry.EntityType, entityID, string(metaJSON))
 	if err != nil {
 		return fmt.Errorf("insert audit_log: %w", err)
 	}

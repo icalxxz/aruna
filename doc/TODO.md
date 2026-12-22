@@ -2,7 +2,7 @@
 
 **Terakhir diperbarui:** 20 Desember 2026  
 **Acuan:** `PRD.md` v1.1, `TRD.md` v1.1, `AFD.md` v1.1, `BSD.md` v1.1  
-**Status Build & Test:** `go build ./...` PASS, `go test -v ./internal/...` PASS (`internal/utils`, `internal/ai`, `internal/middleware`, `internal/services`, `internal/controllers`)  
+**Status Build & Test:** `go build ./...` PASS, `go test -v ./internal/...` PASS, `go test -tags=integration -v ./internal/repositories/...` PASS (live Supabase PostgreSQL)  
 **Status Kredensial Eksternal:** Seluruh 4 tes API key (`GEMINI_API_KEY`, `DATABASE_URL`, `RESEND_API_KEY`, `FIREBASE_*`) sudah terverifikasi jalan oleh pemilik proyek.
 
 ---
@@ -12,8 +12,8 @@
 | Fase | Status | Keterangan |
 | :--- | :--- | :--- |
 | **Fondasi Dasar (Scaffolding, Config, Models, Utils, AI Rules & Verifier, Migrations, HTTP Base)** | Selesai | Semua komponen inti sudah dibuat tanpa ketergantungan kredensial eksternal |
-| **Fase 1 (Integrasi Eksternal Auth, Firestore, Resend & DB)** | Hampir Selesai | `pgxpool`, Firebase Admin/Firestore, `auth_controller`, `code_rotation_service`, scheduler `RotateRoutine`, `member_controller`, & `code_controller` selesai; tersisa uji integrasi live di Supabase |
-| **Fase 2 (Ledger, AR/AP, Dual-Approval & Reversal)** | Hampir Selesai | `journal_repo`/`service`/`controller`, migrasi sub-ledger `004_sub_ledger_schema.sql`, `cashflow_repo`/`service`/`controller`, & `audit_log_repo` (mutasi jurnal) selesai; tersisa endpoint CRUD sub-ledger & uji integrasi live |
+| **Fase 1 (Integrasi Eksternal Auth, Firestore, Resend & DB)** | Selesai | `pgxpool`, Firebase Admin/Firestore, `auth_controller`, `code_rotation_service`, scheduler `RotateRoutine`, `member_controller`, `code_controller`, & uji integrasi live RLS/trigger di Supabase selesai |
+| **Fase 2 (Ledger, AR/AP, Dual-Approval & Reversal)** | Selesai | `journal_repo`/`service`/`controller`, migrasi sub-ledger `004_sub_ledger_schema.sql`, `cashflow_repo`/`service`/`controller`, `audit_log_repo`, seluruh endpoint CRUD & operasional sub-ledger (`parties`, `dimensions`, `tax-codes`, `fx-rates`, `documents`, `attachments`, `payments` + auto draft journal, `bank-accounts`, `bank-transactions`, `reconciliations`, `fixed-assets`, `depreciations`), routing RBAC/scope, unit test, & uji integrasi live Supabase selesai |
 | **Fase 3 (Rekonsiliasi, Gemini API Client, Audit & 1Q Forecast)** | Selesai (Core API) | `ai/client.go`, `audit_service`, `audit_repo`/`controller` (`/audits/*`, `/ai/chat`), `forecast_service`, `forecast_repo`/`controller` (`/forecasts/1q`), & unit test selesai |
 
 ---
@@ -127,15 +127,42 @@
 - [x] `internal/controllers/audit_forecast_controller_test.go` — unit test `Create1Q` dan `UpdateFinding` (termasuk penolakan status tidak valid `400`) (**PASS**).
 - [x] Wiring seluruh controller baru, repository, dan `CodeRotationScheduler` ke `internal/routes/routes.go` & `cmd/api/main.go`.
 
+### 15. Audit Trail Non-Jurnal & Integration Test Supabase PostgreSQL
+- [x] `internal/controllers/member_controller.go` — menambahkan pencatatan `audit_logs` untuk `member.approve` dan `member.revoke` (memperbaiki unused import `repositories`).
+- [x] `internal/controllers/code_controller.go`, `audit_controller.go`, `forecast_controller.go` — pencatatan `audit_logs` untuk `code.rotate_manual`, `audit.run`, `audit.finding_update`, dan `forecast.create_1q`.
+- [x] `cmd/api/main.go` — wiring `PostgresAuditLogRepo` ke seluruh controller (`journalCtrl`, `memberCtrl`, `codeCtrl`, `auditCtrl`, `forecastCtrl`).
+- [x] `internal/controllers/code_controller_test.go` & `internal/controllers/audit_forecast_controller_test.go` — menambahkan verifikasi pencatatan `audit_logs` untuk seluruh mutasi non-jurnal (**PASS**).
+- [x] `internal/repositories/ledger_integration_test.go` (build tag `integration`) — uji integrasi live di Supabase PostgreSQL untuk:
+  - `trg_guard_journal_period` (tolak mutasi pada periode `locked`).
+  - `trg_check_journal_balanced` (tolak jurnal tidak seimbang & tanpa *dual-approval* saat commit).
+  - `trg_guard_posted_journal_mutation` (tolak `UPDATE` isi & `DELETE` jurnal `posted`, izinkan transisi `posted -> reversed`).
+  - `trg_guard_posted_journal_lines` (tolak modifikasi baris jurnal `posted`).
+  - RLS `rowsecurity = true` pada 10 tabel inti dan isolasi tenant `app.current_company_id` pada role `authenticated`. (**PASS**).
+
+### 16. Penyelesaian Penuh Fase 2: Sub-Ledger AR/AP, Treasury, Bank Reconciliation & Fixed Assets
+- [x] `internal/models/subledger.go` — model domain untuk seluruh 14 tabel sub-ledger (`Party`, `Dimension`, `TaxCode`, `FXRate`, `Attachment`, `Document`, `DocumentLine`, `Payment`, `PaymentAllocation`, `BankAccount`, `BankTransaction`, `ReconciliationMatch`, `FixedAsset`, `DepreciationEntry`).
+- [x] `internal/repositories/subledger_master_repo.go` — persistence `parties` (`ListParties`, `GetPartyByID`, `CreateParty`, `UpdateParty` dengan `RETURNING code, created_at`), `dimensions`, `tax_codes`, dan `fx_rates`.
+- [x] `internal/repositories/subledger_ops_repo.go` — persistence `documents` + `document_lines` (`GetDocumentByID`), `attachments`, `payments`, `payment_allocations` (atomik dengan *row lock* `FOR UPDATE`, validasi anti-*over-allocation* pada payment & document, dan update status `partially_paid`/`paid`), `bank_accounts`, `bank_transactions`, `reconciliation_matches` (validasi status `unmatched`), `fixed_assets`, dan `depreciation_entries`.
+- [x] `internal/controllers/subledger_master_controller.go` — CRUD master data (`/api/v1/parties`, `/dimensions`, `/tax-codes`, `/fx-rates`), mempertahankan `is_active` pada `PATCH /parties/{id}` bila tidak dikirim, validasi desimal positif `rate_numeric` (tanpa `float64`), dan pencatatan `audit_logs`.
+- [x] `internal/controllers/subledger_doc_controller.go` — CRUD & *lifecycle* `/api/v1/documents` (`GET` list/detail, `POST`, `PATCH /{id}/status`) dengan filter & guard *scope* ketat (`sales` vs `procurement`), validasi transisi status (`void`/`paid` terkunci), penjumlahan otomatis line & pajak, serta `/api/v1/attachments` (validasi SHA-256 & default `content_type`).
+- [x] `internal/controllers/subledger_treasury_controller.go` — endpoint `/api/v1/payments`, `/payments/{id}/allocations`, `/bank-accounts`, `/bank-transactions`, dan `/reconciliations`, dilengkapi opsi pembuatan *draft* jurnal seimbang otomatis (`create_journal_draft: true`) melalui `JournalDraftCreator` (`JournalService`) saat pencatatan pembayaran.
+- [x] `internal/controllers/subledger_asset_controller.go` — endpoint `/api/v1/fixed-assets` dan `/fixed-assets/{id}/depreciations` dengan kalkulasi penyusutan *straight-line* bulanan berbasis integer minor unit (tanpa `float64`).
+- [x] `internal/routes/routes.go` & `cmd/api/main.go` — wiring seluruh 4 controller sub-ledger, `SetAuditLogger`, `SetJournalCreator(journalSvc)`, serta helper `withRolesAndStaffScope` (menjaga *scope* `treasury`/`assets` untuk `staff` sambil mengizinkan akses *read-only* bagi `supervisor`).
+- [x] `internal/controllers/subledger_controller_test.go` — unit test isolasi tenant `company_id`, preservasi `is_active`, validasi FX, *scope* `sales`/`procurement`/`assets`, transisi status dokumen, auto *draft* journal pada payment, penyusutan *straight-line*, dan pencatatan `audit_logs` (**PASS**).
+- [x] `internal/routes/routes_subledger_test.go` — unit test RBAC & *scope* di level router untuk seluruh domain sub-ledger (**PASS**).
+- [x] `internal/repositories/subledger_integration_test.go` (build tag `integration`) — uji integrasi live di Supabase PostgreSQL: verifikasi RLS aktif pada seluruh 14 tabel sub-ledger + alur *end-to-end* master data, dokumen + lines, alokasi pembayaran + guard *over-allocation*, rekonsiliasi bank + guard duplikasi, aset tetap + penyusutan, dan lampiran (**PASS**).
+
 ---
 
 ## Pekerjaan Selanjutnya (`[ ]`)
 
-### Fase 1 — Integrasi Fondasi (Sisa)
-- [ ] Uji *integration test* trigger immutability/balance & RLS di Supabase PostgreSQL.
+Seluruh item di **Fondasi Dasar**, **Fase 1**, **Fase 2 (termasuk Sub-Ledger AR/AP & Operasional)**, dan **Fase 3 (Core API)** pada `PRD.md` v1.1 & `TRD.md` v1.1 sudah selesai dan lulus verifikasi (`go build ./...`, `go test -v ./internal/...`, dan `go test -tags=integration -v ./internal/repositories/...`).
 
-### Fase 2 — Ledger, Sub-Ledger & Dual-Approval (Sisa)
-- [ ] Perluas pencatatan `audit_logs` ke mutasi non-jurnal (keanggotaan, rotasi kode, *triage* temuan audit).
+Item opsional lanjutan (di luar cakupan wajib v1.1):
+- [ ] Review & commit perubahan lokal (`git status`) ke branch kerja / PR.
+- [ ] Pembersihan file sementara lokal (`test.html`) bila sudah tidak dipakai.
+- [ ] Penambahan endpoint manajemen `fiscal_periods` / `accounts` (Chart of Accounts) dan *delete/update* lanjutan untuk dimensi, *tax codes*, *fixed assets* bila dibutuhkan dashboard frontend.
+- [ ] Uji *end-to-end* HTTP server live dengan Firebase ID Token asli, Resend domain produksi, dan Gemini API key pada environment staging.
 
 ---
 

@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>aruna.org — Firebase ID Token Helper</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0f17;
+      --card: #121926;
+      --border: #263248;
+      --text: #e6edf7;
+      --muted: #93a4bc;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 24px;
+    }
+    .wrap { max-width: 760px; margin: 0 auto; display: grid; gap: 16px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
+      display: grid;
+      gap: 12px;
+    }
+    h1 { margin: 0; font-size: 1.15rem; }
+    p { margin: 0; color: var(--muted); font-size: 0.92rem; line-height: 1.5; }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    @media (max-width: 640px) { .grid2 { grid-template-columns: 1fr; } }
+    label { display: grid; gap: 5px; font-size: 0.85rem; color: var(--muted); }
+    input, textarea {
+      width: 100%;
+      background: #0b0f17;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.86rem;
+    }
+    textarea { min-height: 110px; resize: vertical; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    button {
+      border: 1px solid var(--border);
+      background: #1b263b;
+      color: var(--text);
+      padding: 9px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 0.88rem;
+    }
+    button.primary { background: var(--accent); color: #06131d; border-color: transparent; }
+    .status { font-size: 0.86rem; color: var(--muted); }
+    .status.ok { color: var(--ok); }
+    .status.err { color: var(--err); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>Firebase ID Token Helper (aruna.org)</h1>
+      <p>
+        Gunakan halaman ini di <strong>http://localhost</strong> (atau Live Server / Vite / <code>npx serve</code>).
+        Config disimpan otomatis di <code>localStorage</code> browser agar tidak perlu isi ulang.
+      </p>
+      <div class="grid2">
+        <label>apiKey
+          <input id="apiKey" placeholder="AIzaSy..." />
+        </label>
+        <label>authDomain
+          <input id="authDomain" placeholder="loraaway-2f040.firebaseapp.com" />
+        </label>
+        <label>projectId
+          <input id="projectId" value="loraaway-2f040" />
+        </label>
+        <label>appId (opsional)
+          <input id="appId" placeholder="1:...:web:..." />
+        </label>
+      </div>
+      <div class="row">
+        <button id="saveCfg">Simpan Config</button>
+        <button id="clearCfg">Hapus Config</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="grid2">
+        <label>Email
+          <input id="email" type="email" placeholder="admin@aruna.org" />
+        </label>
+        <label>Password
+          <input id="password" type="password" placeholder="••••••••" />
+        </label>
+      </div>
+      <div class="row">
+        <button class="primary" id="loginEmail">Login Email/Password</button>
+        <button id="loginGoogle">Login Google Popup</button>
+        <button id="refreshToken">Refresh Token (force)</button>
+        <button id="logoutBtn">Logout</button>
+      </div>
+      <div id="status" class="status">Belum login.</div>
+    </div>
+
+    <div class="card">
+      <label>Bearer ID Token
+        <textarea id="tokenOut" readonly placeholder="ID token akan muncul di sini..."></textarea>
+      </label>
+      <div class="row">
+        <button class="primary" id="copyToken">Copy Token</button>
+        <button id="copyPs">Copy Perintah PowerShell ($TOKEN=...)</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js";
+    import {
+      getAuth,
+      onAuthStateChanged,
+      signInWithEmailAndPassword,
+      signInWithPopup,
+      GoogleAuthProvider,
+      signOut
+    } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js";
+
+    const CFG_KEY = "aruna_firebase_helper_cfg_v1";
+    const els = {
+      apiKey: document.getElementById("apiKey"),
+      authDomain: document.getElementById("authDomain"),
+      projectId: document.getElementById("projectId"),
+      appId: document.getElementById("appId"),
+      email: document.getElementById("email"),
+      password: document.getElementById("password"),
+      tokenOut: document.getElementById("tokenOut"),
+      status: document.getElementById("status")
+    };
+
+    let auth = null;
+    let currentToken = "";
+
+    function setStatus(msg, type = "") {
+      els.status.textContent = msg;
+      els.status.className = `status ${type}`.trim();
+    }
+
+    function loadCfg() {
+      try {
+        const raw = localStorage.getItem(CFG_KEY);
+        if (!raw) return;
+        const cfg = JSON.parse(raw);
+        els.apiKey.value = cfg.apiKey || "";
+        els.authDomain.value = cfg.authDomain || "";
+        els.projectId.value = cfg.projectId || "loraaway-2f040";
+        els.appId.value = cfg.appId || "";
+      } catch {}
+    }
+
+    function initFirebase() {
+      const apiKey = els.apiKey.value.trim();
+      const projectId = els.projectId.value.trim();
+      const authDomain = (els.authDomain.value.trim() || (projectId ? `${projectId}.firebaseapp.com` : ""));
+      const appId = els.appId.value.trim();
+
+      if (!apiKey || !projectId) {
+        setStatus("Isi minimal apiKey dan projectId lalu klik Simpan Config.", "err");
+        return;
+      }
+
+      const config = { apiKey, authDomain, projectId };
+      if (appId) config.appId = appId;
+
+      const app = initializeApp(config, "aruna-helper-" + btoa(apiKey).slice(0, 12));
+      auth = getAuth(app);
+
+      onAuthStateChanged(auth, async (user) => {
+        if (!user) {
+          currentToken = "";
+          els.tokenOut.value = "";
+          setStatus("Belum login.");
+          return;
+        }
+        try {
+          currentToken = await user.getIdToken();
+          els.tokenOut.value = currentToken;
+          setStatus(`Login sebagai ${user.email || user.uid} (token siap).`, "ok");
+        } catch (err) {
+          setStatus(`Gagal ambil token: ${err.message}`, "err");
+        }
+      });
+    }
+
+    document.getElementById("saveCfg").addEventListener("click", () => {
+      localStorage.setItem(CFG_KEY, JSON.stringify({
+        apiKey: els.apiKey.value.trim(),
+        authDomain: els.authDomain.value.trim(),
+        projectId: els.projectId.value.trim(),
+        appId: els.appId.value.trim()
+      }));
+      initFirebase();
+      setStatus("Config tersimpan dan Firebase diinisialisasi.", "ok");
+    });
+
+    document.getElementById("clearCfg").addEventListener("click", () => {
+      localStorage.removeItem(CFG_KEY);
+      els.apiKey.value = "";
+      els.authDomain.value = "";
+      els.appId.value = "";
+      setStatus("Config dihapus.");
+    });
+
+    document.getElementById("loginEmail").addEventListener("click", async () => {
+      if (!auth) initFirebase();
+      if (!auth) return;
+      try {
+        setStatus("Login email/password...");
+        await signInWithEmailAndPassword(auth, els.email.value.trim(), els.password.value);
+      } catch (err) {
+        setStatus(`Login gagal: ${err.message}`, "err");
+      }
+    });
+
+    document.getElementById("loginGoogle").addEventListener("click", async () => {
+      if (!auth) initFirebase();
+      if (!auth) return;
+      try {
+        setStatus("Membuka popup Google...");
+        await signInWithPopup(auth, new GoogleAuthProvider());
+      } catch (err) {
+        setStatus(`Google login gagal: ${err.message}`, "err");
+      }
+    });
+
+    document.getElementById("refreshToken").addEventListener("click", async () => {
+      if (!auth?.currentUser) {
+        setStatus("Belum ada user aktif.", "err");
+        return;
+      }
+      currentToken = await auth.currentUser.getIdToken(true);
+      els.tokenOut.value = currentToken;
+      setStatus("Token berhasil di-refresh.", "ok");
+    });
+
+    document.getElementById("logoutBtn").addEventListener("click", async () => {
+      if (auth?.currentUser) await signOut(auth);
+    });
+
+    document.getElementById("copyToken").addEventListener("click", async () => {
+      if (!currentToken) return;
+      await navigator.clipboard.writeText(currentToken);
+      setStatus("Token disalin ke clipboard.", "ok");
+    });
+
+    document.getElementById("copyPs").addEventListener("click", async () => {
+      if (!currentToken) return;
+      await navigator.clipboard.writeText(`$TOKEN = "${currentToken}"`);
+      setStatus("Perintah PowerShell disalin ke clipboard.", "ok");
+    });
+
+    loadCfg();
+    if (els.apiKey.value.trim()) initFirebase();
+  </script>
+</body>
+</html>

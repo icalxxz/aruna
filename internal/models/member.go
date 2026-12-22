@@ -2,11 +2,26 @@ package models
 
 import "time"
 
+// UserProfile mirrors the Firestore users/{firebase_uid} document.
+// Role is strictly managed by backend: "admin" for company creators, "user" for regular users.
+type UserProfile struct {
+	UID              string    `json:"uid" firestore:"uid"`
+	Email            string    `json:"email" firestore:"email"`
+	DisplayName      string    `json:"display_name" firestore:"display_name"`
+	DisplayNameLower string    `json:"-" firestore:"display_name_lower"`
+	Role             string    `json:"role" firestore:"role"` // "admin" | "user"
+	CompanyID        string    `json:"company_id,omitempty" firestore:"company_id,omitempty"`
+	PhotoURL         string    `json:"photo_url,omitempty" firestore:"photo_url,omitempty"`
+	CreatedAt        time.Time `json:"created_at" firestore:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at" firestore:"updated_at"`
+}
+
 // CompanyMember mirrors the Firestore company_members/{company_id}_{firebase_uid} document.
 type CompanyMember struct {
 	CompanyID        string       `json:"company_id" firestore:"company_id"`
 	FirebaseUID      string       `json:"firebase_uid" firestore:"firebase_uid"`
 	UserCode         string       `json:"user_code" firestore:"user_code"`
+	DisplayName      string       `json:"display_name,omitempty" firestore:"display_name,omitempty"`
 	Email            string       `json:"email" firestore:"email"`
 	Role             Role         `json:"role" firestore:"role"`
 	Scopes           []Scope      `json:"scopes" firestore:"scopes"`
@@ -18,21 +33,22 @@ type CompanyMember struct {
 
 // CompanyProfile mirrors the Firestore companies/{company_id} document.
 type CompanyProfile struct {
-	ID              string     `json:"id" firestore:"id"`
-	Name            string     `json:"name" firestore:"name"`
-	ActiveCodeHash  string     `json:"-" firestore:"active_code_hash"`
-	CodeCycleID     string     `json:"code_cycle_id" firestore:"code_cycle_id"`
-	CodeExpiresAt   *time.Time `json:"code_expires_at,omitempty" firestore:"code_expires_at,omitempty"`
-	CreatedByUID    string     `json:"created_by_uid" firestore:"created_by_uid"`
-	CreatedAt       time.Time  `json:"created_at" firestore:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at" firestore:"updated_at"`
+	ID             string     `json:"id" firestore:"id"`
+	Name           string     `json:"name" firestore:"name"`
+	NameLower      string     `json:"-" firestore:"name_lower"`
+	ActiveCodeHash string     `json:"-" firestore:"active_code_hash"`
+	CodeCycleID    string     `json:"code_cycle_id" firestore:"code_cycle_id"`
+	CodeExpiresAt  *time.Time `json:"code_expires_at,omitempty" firestore:"code_expires_at,omitempty"`
+	CreatedByUID   string     `json:"created_by_uid" firestore:"created_by_uid"`
+	CreatedAt      time.Time  `json:"created_at" firestore:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at" firestore:"updated_at"`
 }
 
 // CodeRotationType distinguishes scheduled 7-day rotation vs manual anti-leak rotation.
 type CodeRotationType string
 
 const (
-	RotationRoutine7d     CodeRotationType = "routine_7d"
+	RotationRoutine7d      CodeRotationType = "routine_7d"
 	RotationManualAntiLeak CodeRotationType = "manual_anti_leak"
 )
 
