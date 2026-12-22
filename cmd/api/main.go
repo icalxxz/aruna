@@ -60,8 +60,8 @@ func main() {
 	var verifier *services.FirebaseTokenVerifier
 	var middlewareVerifier middleware.TokenVerifier
 	var memberRepo *repositories.FirestoreMemberRepo
-	if cfg.FirebaseCredentialsFile != "" {
-		if fbApp, err := config.NewFirebaseApp(initCtx, cfg.FirebaseProjectID, cfg.FirebaseCredentialsFile); err != nil {
+	if cfg.FirebaseCredentialsJSON != "" || cfg.FirebaseCredentialsFile != "" {
+		if fbApp, err := config.NewFirebaseApp(initCtx, cfg.FirebaseProjectID, cfg.FirebaseCredentialsFile, cfg.FirebaseCredentialsJSON); err != nil {
 			log.Printf("warning: Firebase not initialized: %v", err)
 		} else {
 			authClient, authErr := config.NewFirebaseAuthClient(initCtx, fbApp)

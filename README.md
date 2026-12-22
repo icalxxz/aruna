@@ -168,6 +168,60 @@ Target struktur modular sesuai [`doc/TRD.md`](./doc/TRD.md):
 
 ---
 
+## Deploy ke Railway (via GitHub Repository)
+
+Repository ini sudah dikonfigurasi agar siap di-deploy ke **Railway** menggunakan [`Dockerfile`](./Dockerfile) dan [`railway.toml`](./railway.toml).
+
+### 1. Persiapan Repository GitHub
+1. Pastikan seluruh perubahan terbaru (termasuk `Dockerfile`, `.dockerignore`, dan `railway.toml`) sudah di-*commit* dan di-*push* ke repository GitHub kamu.
+2. Pastikan file sensitif (`.env` dan folder `secrets/`) **tidak ikut ter-commit** (sudah di-ignore oleh [`.gitignore`](./.gitignore)).
+
+### 2. Buat Project & Hubungkan GitHub di Railway
+1. Login ke [Railway Dashboard](https://railway.app/).
+2. Klik **New Project** → pilih **Deploy from GitHub repo**.
+3. Pilih repository **`GDGoC_BE`** (berikan izin akses GitHub jika diminta).
+4. Railway akan otomatis mendeteksi [`railway.toml`](./railway.toml), membangun container menggunakan [`Dockerfile`](./Dockerfile) (Go 1.26 Alpine + aturan AI di `internal/ai/rules`), serta mengaktifkan *healthcheck* pada endpoint `GET /health`.
+
+### 3. Konfigurasi Environment Variables di Railway
+Buka service backend di Railway → tab **Variables**, lalu tambahkan variabel berikut:
+
+#### Wajib untuk Production (`APP_ENV=production`)
+| Variable | Contoh / Keterangan |
+| :--- | :--- |
+| `APP_ENV` | `production` |
+| `DATABASE_URL` | Connection string PostgreSQL Supabase (`postgresql://postgres:[PASSWORD]@...sslmode=require`). Disarankan memakai **Transaction/Session Pooler URL** Supabase (IPv4 compatible) agar koneksi dari Railway stabil. |
+| `FIREBASE_PROJECT_ID` | ID project Firebase kamu |
+| `FIREBASE_CREDENTIALS_JSON` | Isi lengkap file `firebase-service-account.json` (paste sebagai satu string JSON, atau dalam format *base64*). Tidak perlu mengunggah file ke repo. |
+| `RESEND_API_KEY` | API key Resend (`re_...`) |
+| `RESEND_FROM_EMAIL` | Email pengirim dari **domain terverifikasi** di Resend (contoh: `no-reply@aruna.org`). *Catatan: validasi produksi menolak `onboarding@resend.dev`.* |
+| `CODE_PEPPER` | String acak panjang dan rahasia untuk hashing kode perusahaan/user |
+
+#### Opsional / Tuning (memiliki nilai default)
+| Variable | Default | Keterangan |
+| :--- | :--- | :--- |
+| `GEMINI_API_KEY` | *(kosong)* | API key Google Gemini untuk fitur AI Auditor, Chat, dan 1Q Forecaster |
+| `AI_PROVIDER` | `gemini` | Provider AI aktif |
+| `AI_MODEL` | `gemini-2.5-flash` | Model Gemini yang digunakan |
+| `AI_RULES_DIR` | `./internal/ai/rules` | Sudah ikut disalin ke dalam image Docker (`/app/internal/ai/rules`) |
+| `AI_RULES_VERSION` | `v1.0.0` | Versi aturan AI yang dimuat saat startup |
+| `AI_TIMEOUT_SECONDS` | `45` | Batas waktu request ke Gemini API |
+| `AI_MAX_RETRIES` | `2` | Jumlah percobaan ulang saat request AI gagal |
+| `FORECAST_HORIZON_DAYS` | `90` | Horizon proyeksi kas 1 kuartal (hari) |
+| `AI_ANOMALY_RISK_THRESHOLD` | `70` | Ambang skor risiko anomali (`0`–`100`) |
+| `MEMBER_CACHE_TTL_SECONDS` | `60` | TTL cache keanggotaan Firebase/Firestore |
+| `ROUTINE_CODE_ROTATION_DAYS` | `7` | Interval rotasi kode rutin otomatis |
+
+> **Catatan `PORT`:** Kamu **tidak perlu** mengatur `PORT` atau `APP_PORT` secara manual. Railway otomatis menyuntikkan variabel `PORT`, dan aplikasi sudah dikonfigurasi memprioritaskan `PORT` di atas `APP_PORT`.
+
+### 4. Generate Public Domain & Verifikasi Deploy
+1. Di service Railway, buka tab **Settings** → bagian **Networking** → klik **Generate Domain** untuk mendapatkan URL publik (misalnya `https://<service-name>.up.railway.app`).
+2. Tunggu status deployment menjadi **Active** (hijau), lalu verifikasi endpoint berikut:
+   - `GET https://<domain-railway>/health` → memastikan `status: "ok"`, `db_connected: true`, dan `firebase_configured: true`.
+   - `GET https://<domain-railway>/health/db` → memastikan koneksi live ke Supabase PostgreSQL berhasil (`database: "connected"`).
+   - `GET https://<domain-railway>/api/v1/ai/status` → memastikan konfigurasi AI rules (`rules_sha256`), model, dan Resend terbaca.
+
+---
+
 ## Rencana Rilis Bertahap
 
 1. **Fase 1 (Fondasi):** Migrasi DDL Supabase + RLS, Firebase Auth middleware, Firestore membership & rotasi kode + broadcast Resend.

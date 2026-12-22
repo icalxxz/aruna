@@ -21,6 +21,7 @@ type Config struct {
 	// Firebase Admin SDK, Firestore & Membership Cache
 	FirebaseProjectID       string
 	FirebaseCredentialsFile string
+	FirebaseCredentialsJSON string
 	MemberCacheTTL          time.Duration
 
 	// Resend Broadcast & Code Rotation
@@ -49,12 +50,13 @@ func Load() (*Config, error) {
 
 	cfg := &Config{
 		AppEnv:  getEnv("APP_ENV", "development"),
-		AppPort: getEnv("APP_PORT", "8080"),
+		AppPort: getEnv("PORT", getEnv("APP_PORT", "8080")),
 
 		DatabaseURL: strings.TrimSpace(os.Getenv("DATABASE_URL")),
 
 		FirebaseProjectID:       strings.TrimSpace(os.Getenv("FIREBASE_PROJECT_ID")),
 		FirebaseCredentialsFile: getEnv("FIREBASE_CREDENTIALS_FILE", "./secrets/firebase-service-account.json"),
+		FirebaseCredentialsJSON: strings.TrimSpace(os.Getenv("FIREBASE_CREDENTIALS_JSON")),
 
 		ResendAPIKey:    strings.TrimSpace(os.Getenv("RESEND_API_KEY")),
 		ResendFromEmail: getEnv("RESEND_FROM_EMAIL", "no-reply@aruna.org"),
@@ -136,6 +138,9 @@ func (c *Config) ValidateProduction() error {
 	}
 	if c.FirebaseProjectID == "" {
 		missing = append(missing, "FIREBASE_PROJECT_ID")
+	}
+	if c.FirebaseCredentialsJSON == "" && c.FirebaseCredentialsFile == "" {
+		missing = append(missing, "FIREBASE_CREDENTIALS_JSON (or FIREBASE_CREDENTIALS_FILE)")
 	}
 	if c.ResendAPIKey == "" {
 		missing = append(missing, "RESEND_API_KEY")
