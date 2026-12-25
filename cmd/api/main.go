@@ -153,6 +153,12 @@ func main() {
 	subledgerTreasuryCtrl := controllers.NewSubledgerTreasuryController(subledgerTreasuryStore)
 	subledgerTreasuryCtrl.SetJournalCreator(journalSvc)
 	subledgerAssetCtrl := controllers.NewSubledgerAssetController(subledgerAssetStore)
+	var entAuditLogger services.AuditLogger
+	if dbPool != nil {
+		entAuditLogger = repositories.NewPostgresAuditLogRepo(dbPool)
+	}
+	enterpriseSvc := services.NewEnterpriseService(emailService, memberCache, entAuditLogger)
+	enterpriseCtrl := controllers.NewEnterpriseController(enterpriseSvc)
 	if dbPool != nil {
 		companyRepo := repositories.NewPostgresCompanyRepo(dbPool)
 		auditLogRepo := repositories.NewPostgresAuditLogRepo(dbPool)
@@ -191,6 +197,7 @@ func main() {
 		SubledgerDocController:      subledgerDocCtrl,
 		SubledgerTreasuryController: subledgerTreasuryCtrl,
 		SubledgerAssetController:    subledgerAssetCtrl,
+		EnterpriseController:        enterpriseCtrl,
 	})
 
 	srv := &http.Server{

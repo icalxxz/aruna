@@ -37,6 +37,7 @@ type Dependencies struct {
 	SubledgerDocController      *controllers.SubledgerDocController
 	SubledgerTreasuryController *controllers.SubledgerTreasuryController
 	SubledgerAssetController    *controllers.SubledgerAssetController
+	EnterpriseController        *controllers.EnterpriseController
 }
 
 // NewRouter registers health, status, and foundational /api/v1 endpoints.
@@ -284,6 +285,28 @@ func NewRouter(deps Dependencies) http.Handler {
 		mux.Handle("POST /api/v1/fixed-assets", withRolesAndStaffScope(deps.SubledgerAssetController.CreateFixedAsset, models.ScopeAssets, models.RoleAdmin, models.RoleStaff))
 		mux.Handle("GET /api/v1/fixed-assets/{id}/depreciations", withRolesAndStaffScope(deps.SubledgerAssetController.ListDepreciationEntries, models.ScopeAssets, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
 		mux.Handle("POST /api/v1/fixed-assets/{id}/depreciations", withRolesAndStaffScope(deps.SubledgerAssetController.CreateDepreciationEntry, models.ScopeAssets, models.RoleAdmin, models.RoleStaff))
+	}
+
+	// Enterprise Expansion v2.0 (Operating Mode, Delegated RBAC Queue, Checklists, AI Tracer & Executive Dashboard)
+	if deps.EnterpriseController != nil {
+		mux.Handle("PATCH /api/v1/companies/{id}/mode", adminOnly(deps.EnterpriseController.SwitchMode))
+
+		mux.Handle("POST /api/v1/rbac/requests", withRoles(deps.EnterpriseController.SubmitRBACRequest, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
+		mux.Handle("GET /api/v1/rbac/requests", withRoles(deps.EnterpriseController.ListRBACRequests, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
+		mux.Handle("POST /api/v1/rbac/requests/{id}/approve", adminOnly(deps.EnterpriseController.ApproveRBACRequest))
+		mux.Handle("POST /api/v1/rbac/requests/{id}/reject", adminOnly(deps.EnterpriseController.RejectRBACRequest))
+
+		mux.Handle("GET /api/v1/periods/{id}/checklists", withRoles(deps.EnterpriseController.ListChecklists, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
+		mux.Handle("PATCH /api/v1/periods/{id}/checklists", withRoles(deps.EnterpriseController.UpdateChecklist, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
+		mux.Handle("POST /api/v1/periods/{id}/roll-forward", adminOnly(deps.EnterpriseController.RollForwardPeriod))
+
+		mux.Handle("POST /api/v1/ai-traces/run", withRoles(deps.EnterpriseController.RunAITrace, models.RoleAdmin, models.RoleSupervisor))
+		mux.Handle("GET /api/v1/ai-traces/rules", withRoles(deps.EnterpriseController.GetAITraceRules, models.RoleAdmin, models.RoleSupervisor))
+		mux.Handle("PUT /api/v1/ai-traces/rules", withRoles(deps.EnterpriseController.UpdateAITraceRules, models.RoleAdmin, models.RoleSupervisor))
+		mux.Handle("GET /api/v1/ai-traces/{id}/findings", withRoles(deps.EnterpriseController.ListAIFindings, models.RoleAdmin, models.RoleSupervisor, models.RoleExecutive))
+		mux.Handle("POST /api/v1/ai-traces/findings/{id}/review", withRoles(deps.EnterpriseController.ReviewAIFinding, models.RoleAdmin, models.RoleSupervisor))
+
+		mux.Handle("GET /api/v1/executive/dashboard", withRoles(deps.EnterpriseController.GetExecutiveDashboard, models.RoleAdmin, models.RoleSupervisor, models.RoleExecutive))
 	}
 
 	return middleware.Logger(middleware.CORS(mux))

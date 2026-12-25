@@ -26,6 +26,12 @@ type CompanyMember struct {
 	Role             Role         `json:"role" firestore:"role"`
 	Scopes           []Scope      `json:"scopes" firestore:"scopes"`
 	Status           MemberStatus `json:"status" firestore:"status"`
+	Group            string       `json:"group,omitempty" firestore:"group,omitempty"`
+	Division         string       `json:"division,omitempty" firestore:"division,omitempty"`
+	RoleScope        string       `json:"role_scope,omitempty" firestore:"role_scope,omitempty"`
+	RoleID           string       `json:"role_id,omitempty" firestore:"role_id,omitempty"`
+	Permissions      []string     `json:"permissions,omitempty" firestore:"permissions,omitempty"`
+	MemberVersion    int          `json:"member_version,omitempty" firestore:"member_version,omitempty"`
 	BroadcastOptedIn bool         `json:"broadcast_opted_in" firestore:"broadcast_opted_in"`
 	JoinedAt         *time.Time   `json:"joined_at,omitempty" firestore:"joined_at,omitempty"`
 	RevokedAt        *time.Time   `json:"revoked_at,omitempty" firestore:"revoked_at,omitempty"`
@@ -38,8 +44,10 @@ type CompanyProfile struct {
 	NameLower      string     `json:"-" firestore:"name_lower"`
 	ActiveCodeHash string     `json:"-" firestore:"active_code_hash"`
 	CodeCycleID    string     `json:"code_cycle_id" firestore:"code_cycle_id"`
-	CodeExpiresAt  *time.Time `json:"code_expires_at,omitempty" firestore:"code_expires_at,omitempty"`
-	CreatedByUID   string     `json:"created_by_uid" firestore:"created_by_uid"`
+	CodeExpiresAt   *time.Time `json:"code_expires_at,omitempty" firestore:"code_expires_at,omitempty"`
+	OperatingMode   string     `json:"operating_mode,omitempty" firestore:"operating_mode,omitempty"`
+	ActiveDivisions []string   `json:"active_divisions,omitempty" firestore:"active_divisions,omitempty"`
+	CreatedByUID    string     `json:"created_by_uid" firestore:"created_by_uid"`
 	CreatedAt      time.Time  `json:"created_at" firestore:"created_at"`
 	UpdatedAt      time.Time  `json:"updated_at" firestore:"updated_at"`
 }

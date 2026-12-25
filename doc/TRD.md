@@ -1,226 +1,184 @@
 # Technical Requirements Document (TRD) — **aruna.org**
 
-**Versi:** 1.1 (Synced with PRD v1.1, AFD v1.1 & BSD v1.1: Gemini API, Modular AI Rules, 1Q Forecast)  
-**Tanggal:** 20 Desember 2026  
+**Versi:** 2.0 (Synced with PRD v2.0, BSD v2.0 & `A.1.0.0.0.md`)  
+**Tanggal:** 25 Desember 2026  
 **Pemilik Proyek:** Faishal Candra Adilah (`icalxxz`)  
-**Target Workspace / Repo:** Backend Golang + Supabase PostgreSQL + Firebase Auth/Firestore + Resend + Gemini API  
+**Target Workspace / Repo:** `D:\aruna\GDGoC_BE` (Go + Supabase PostgreSQL + Firebase Auth/Firestore + Resend + Gemini API)  
 
 ---
 
 ## 1. Ringkasan Arsitektur Teknis
-**aruna.org** memakai arsitektur hibrida yang memisahkan identitas/keanggotaan dari buku besar keuangan serta membungkus integrasi **Gemini API** dengan kalkulasi deterministik dan verifikasi *output*:
-* **Backend API & Worker:** Golang (Go), struktur modular berlapis (`cmd/api`, `internal/config`, `internal/routes`, `internal/middleware`, `internal/models`, `internal/controllers`, `internal/services`, `internal/repositories`, `internal/ai`, `internal/utils`, `supabase/migrations/`).
-* **Identity & Membership:** Firebase Authentication (Google Sign-In) + Cloud Firestore (`users`, `companies`, `company_members`, `code_rotation_logs`).
-* **Ledger & Audit DB:** Supabase PostgreSQL sebagai *single source of truth* keuangan (`NUMERIC(18, 2)`, *composite FK*, *trigger*, `period_balances`, `ai_audit_runs`, `ai_audit_findings`, `ai_forecast_runs`, `audit_logs`).
-* **Email Broadcast:** Resend (`github.com/resend/resend-go/v4`) dengan header `Idempotency-Key`.
-* **AI Auditor & 1Q Forecaster:** Gemini API (`GEMINI_API_KEY`) dengan aturan berversi di `internal/ai/rules/`, *structured JSON output*, serta verifikasi `verifier.go` di atas agregasi/simulasi deterministik SQL/Go.
+* **Backend API & Worker:** Golang berlapis (`cmd/api`, `internal/{config,routes,middleware,models,controllers,services,repositories,ai,utils}`).
+* **Identity & RBAC Store:** Firebase Auth + Cloud Firestore (`users`, `companies`, `company_members`, `role_change_requests`, `role_presets`, `code_rotation_logs`).
+* **Financial Ledger & Audit DB:** Supabase PostgreSQL (`NUMERIC(18, 2)`, *composite FK* `(id, company_id)`, RLS aktif, *immutability triggers*, `period_close_checklists`, `ai_trace_rules`, `ai_traces`, `ai_findings`, `executive_snapshots`, `audit_logs`).
+* **Email Notification:** Resend (`github.com/resend/resend-go/v4`) domain terverifikasi `arunaid.web.id` dengan `Idempotency-Key`.
+* **AI Financial Tracer:** Gemini API *read-only* terbungkus aturan berversi (`internal/ai/rules/`), `state_hash`, dan `verifier.go`.
 
 ---
 
-## 2. Struktur Direktori Backend (Go)
-```text
-aruna-backend/
-├── cmd/
-│   └── api/
-│       └── main.go
-├── internal/
-│   ├── config/
-│   │   ├── env.go
-│   │   ├── database.go
-│   │   ├── firebase.go
-│   │   └── firestore.go
-│   ├── routes/
-│   │   └── routes.go
-│   ├── middleware/
-│   │   ├── auth.go
-│   │   ├── rbac.go
-│   │   ├── cors.go
-│   │   └── logger.go
-│   ├── models/
-│   │   ├── auth.go
-│   │   ├── member.go
-│   │   ├── journal.go
-│   │   ├── cashflow.go
-│   │   ├── forecast.go
-│   │   ├── audit.go
-│   │   └── response.go
-│   ├── controllers/
-│   │   ├── auth_controller.go
-│   │   ├── member_controller.go
-│   │   ├── code_controller.go
-│   │   ├── journal_controller.go
-│   │   ├── cashflow_controller.go
-│   │   ├── forecast_controller.go
-│   │   └── audit_controller.go
-│   ├── services/
-│   │   ├── member_service.go
-│   │   ├── code_rotation_service.go
-│   │   ├── email_service.go
-│   │   ├── journal_service.go
-│   │   ├── cashflow_service.go
-│   │   ├── forecast_service.go
-│   │   └── audit_service.go
-│   ├── repositories/
-│   │   ├── firestore_member_repo.go
-│   │   ├── journal_repo.go
-│   │   ├── cashflow_repo.go
-│   │   ├── forecast_repo.go
-│   │   └── audit_repo.go
-│   ├── ai/
-│   │   ├── client.go
-│   │   ├── loader.go
-│   │   ├── verifier.go
-│   │   └── rules/
-│   │       ├── manifest.json
-│   │       └── v1.0.0/
-│   │           ├── system_rules.md
-│   │           ├── audit_policy.json
-│   │           ├── forecast_policy.json
-│   │           └── response_schema.json
-│   └── utils/
-│       ├── money.go
-│       ├── hash.go
-│       └── validator.go
-├── supabase/
-│   └── migrations/
-│       ├── 20261220140001_init_ledger_schema.sql
-│       ├── 20261220140002_rls_policies.sql
-│       ├── 20261220140003_ai_forecast_runs.sql
-│       └── 20261220140004_sub_ledger_schema.sql
-├── .env.example
-├── .gitignore
-├── go.mod
-└── go.sum
+## 2. Ekstensi Skema Database (Supabase PostgreSQL — Rencana Phase 3)
+
+Tabel inti yang sudah ada (`20261220140001`–`20261220140004`): `companies`, `fiscal_periods`, `accounts`, `journal_entries`, `journal_lines`, `journal_approvals`, `period_balances`, `ai_audit_runs`, `ai_audit_findings`, `ai_forecast_runs`, `audit_logs`, `parties`, `dimensions`, `tax_codes`, `fx_rates`, `attachments`, `documents`, `document_lines`, `payments`, `payment_allocations`, `bank_accounts`, `bank_transactions`, `reconciliation_matches`, `fixed_assets`, `depreciation_entries`.
+
+### 2.1 Ekstensi Tenant & Master
+* **`companies`:** Tambah kolom:
+  * `operating_mode TEXT NOT NULL DEFAULT 'lean' CHECK (operating_mode IN ('lean', 'growth', 'enterprise'))`
+  * `active_divisions TEXT[] NOT NULL DEFAULT ARRAY['treasury','ar_billing','ap_procurement','accounting_gl']`
+* **Master & Dimensi:** Pastikan `cost_centers` (atau mapping ke `dimensions` dengan `dimension_type='cost_center'`), hierarki `accounts` (`parent_account_id`), dan `parties` (dukung tipe `'customer'|'vendor'|'both'|'employee'|'bank'`) lengkap.
+
+### 2.2 Tracking Tutup Buku (`period_close_checklists`)
+```sql
+period_close_checklists (
+  id UUID,
+  company_id UUID,
+  period_id UUID,
+  division TEXT,
+  module_key TEXT,
+  status TEXT CHECK (status IN ('PENDING', 'IN_PROGRESS', 'READY', 'VERIFIED', 'BLOCKED')),
+  checked_by_uid TEXT,
+  verified_by_uid TEXT,
+  notes TEXT,
+  updated_at TIMESTAMPTZ,
+  PRIMARY KEY (id, company_id),
+  UNIQUE (company_id, period_id, division, module_key)
+)
+```
+
+### 2.3 Tabel AI Financial Tracer & Executive Snapshots
+* **`ai_trace_rules`**: `id`, `company_id`, `division`, `rules_json` (`JSONB`), `updated_by`, `updated_at`. *Writable* hanya pada mode `growth`/`enterprise`; *read-only*/default pada `lean`.
+* **`ai_traces`**: `id`, `company_id`, `period_id`, `trace_depth` (`'basic'|'standard'|'full'`), `state_hash` (`CHAR(64)`), `status` (`'RUNNING'|'COMPLETED'|'STALE'|'FAILED'`), `summary` (`TEXT`), `created_by`, `created_at`.
+* **`ai_findings`**: `id`, `trace_id`, `company_id`, `period_id`, `division`, `category`, `severity` (`'low'|'medium'|'high'|'critical'`), `description`, `suggested_adjustment` (`JSONB`), `status` (`'AI_SUGGESTED'|'APPROVED'|'REJECTED'|'NEEDS_REVISION'|'STALE'`), `reviewed_by`, `review_note`, `reviewed_at`.
+* **`executive_snapshots`**: `id`, `company_id`, `period_id`, `state_hash` (`CHAR(64)`), `version` (`INT`), `metrics_json` (`JSONB` berisi 6 payload chart/rasio/DuPont/QoQ/YoY), `approved_by`, `locked_at`. Dilindungi *trigger* immutability agar snapshot `LOCKED` tidak dapat dimutasi.
+
+### 2.4 Ekstensi `audit_logs`
+* Tambah/pastikan kolom: `actor_uid`, `target_uid`, `division`, `old_value` (`JSONB`), `new_value` (`JSONB`), `reason` (`TEXT`), `created_at`.
+
+Seluruh tabel baru wajib memiliki *composite FK* `(id, company_id)`, indeks `(company_id, period_id)` / `(company_id, status)`, dan kebijakan **Row Level Security (RLS)** terisolasi berdasarkan `company_id`.
+
+---
+
+## 3. Skema Firestore RBAC Hierarkis & Konvensi Penamaan Role
+
+### 3.1 Dokumen `company_members/{company_id}_{firebase_uid}`
+```json
+{
+  "company_id": "uuid",
+  "firebase_uid": "string",
+  "user_code": "string",
+  "email": "string",
+  "role": "admin | supervisor | staff | executive",
+  "group": "opening_balance | period_audit | final_audit | executive",
+  "division": "corpsec_legal | fpa_strategy | treasury | ar_billing | ap_procurement | warehouse_inventory | operations_assets | hr_payroll | tax | accounting_gl | internal_control | internal_audit",
+  "role_scope": "owner | main_admin | division_admin | maker | checker | viewer | executive",
+  "role_id": "div_admin_audit | preset_cashier_ar | ...",
+  "permissions": ["ar_billing:view", "ar_billing:create", "ar_billing:submit"],
+  "member_version": 1,
+  "status": "pending | active | revoked",
+  "broadcast_opted_in": true,
+  "joined_at": "timestamp",
+  "revoked_at": "timestamp|null"
+}
+```
+
+### 3.2 Konvensi Penamaan Role (Wajib)
+* **SELALU pisahkan** `role_scope` (mis. `division_admin`), `role_id` (mis. `div_admin_audit`), dan `division` (mis. `internal_audit`) untuk menghindari *role explosion*.
+* String bertitik seperti `admin.audit` hanya boleh dipakai sebagai **alias tampilan UI atau *preset key*** — **JANGAN PERNAH** dijadikan satu-satunya pemeriksaan otorisasi di middleware Go.
+
+### 3.3 Dokumen `role_change_requests/{request_id}`
+```json
+{
+  "id": "uuid",
+  "company_id": "uuid",
+  "division": "string",
+  "requested_by_uid": "string",
+  "target_uid": "string",
+  "old_permissions": ["..."],
+  "new_permissions": ["..."],
+  "old_role_scope": "string",
+  "new_role_scope": "string",
+  "reason": "string",
+  "status": "PENDING_APPROVAL | APPROVED | REJECTED | EXPIRED",
+  "expires_at": "timestamp (default +7 days)",
+  "reviewed_by_uid": "string|null",
+  "review_note": "string|null",
+  "created_at": "timestamp",
+  "reviewed_at": "timestamp|null"
+}
 ```
 
 ---
 
-## 3. Spesifikasi Autentikasi & Otorisasi
+## 4. Kontrak API Backend (Ekspansi v2.0)
 
-### 3.1 Alur Verifikasi Token
-1. Frontend mengirim `Authorization: Bearer <FirebaseIDToken>`.
-2. Middleware `FirebaseAuth` memverifikasi token menggunakan **Firebase Admin SDK** (`VerifyIDToken` — atau `VerifyIDTokenAndCheckRevoked` pada endpoint sensitif).
-3. Dari `decoded.UID`, backend mengambil profil & keanggotaan aktif di Firestore (`company_id`, `user_code`, `role`, `scopes`, `status`).
-4. Cache keanggotaan di memori/Redis memakai TTL `MEMBER_CACHE_TTL_SECONDS` (disarankan <= 60 detik) dan di-*invalidate* saat Admin melakukan `approve`, `revoke`, atau `delete`.
+*Endpoint v1.1 (auth, members, codes, journals, cashflow, audits, forecasts, sub-ledger, profile, tasks, notifications) tetap aktif tanpa breaking change.*
 
-### 3.2 Kontrak Role & Scope
-* **Role:** `admin`, `supervisor`, `staff`.
-* **Scope (untuk `staff`):** `sales` (AR), `procurement` (AP), `treasury` (pembayaran & rekonsiliasi), `assets` (aset tetap).
-* **Penolakan akses:** `401 Unauthorized` jika token tidak valid/hilang; `403 Forbidden` jika status bukan `active`, di luar `company_id`, atau tidak punya `role`/`scope` yang sesuai.
-
----
-
-## 4. Desain Firestore (Identitas, Keanggotaan & Rotasi Kode)
-
-* **`users/{firebase_uid}`:** `email`, `display_name`, `user_code`, `created_at`, `updated_at`.
-* **`companies/{company_id}`:** `postgres_company_id`, `name`, `active_routine_code_hash`, `routine_cycle_id`, `routine_expires_at`, `active_manual_code_hash`, `manual_cycle_id`, `updated_at`.
-* **`company_members/{company_id}_{firebase_uid}`:** `company_id`, `firebase_uid`, `user_code`, `email`, `role`, `scopes` (`[]string`), `status` (`pending` | `active` | `revoked`), `broadcast_opted_in` (`bool`), `joined_at`, `revoked_at`.
-* **`code_rotation_logs/{log_id}`:** `company_id`, `rotation_type` (`routine_7d` | `manual_anti_leak`), `cycle_id`, `triggered_by_code`, `recipient_count`, `created_at`.
-
-*Catatan keamanan:* Simpan *hash* (mis. HMAC/SHA-256 dengan `CODE_PEPPER`) bila memungkinkan, dan batasi akses tulis Firestore hanya ke backend Golang.
-
----
-
-## 5. Broadcast Email (Resend) & Scheduler
-
-* **Library:** `github.com/resend/resend-go/v4`
-* **Header Idempotency:** `Idempotency-Key: aruna-code/<company_id>/<cycle_id>/<recipient_email>`
-* **Jalur 1 — Rutin (`ROUTINE_CODE_ROTATION_DAYS`, default 7 hari):**
-  * Cron/scheduler membuat `cycle_id` baru + kode baru.
-  * Mengirim email satu per satu ke **Admin + seluruh karyawan `active`**.
-  * Menandai flag re-login wajib untuk **seluruh pengguna termasuk Admin**.
-* **Jalur 2 — Manual Anti-Bocor:**
-  * Dipicu endpoint `POST /api/v1/codes/rotate-manual` oleh `admin`.
-  * Membuat `cycle_id` baru + kode baru, mengirim email ke penerima aktif.
-  * **Admin tidak diwajibkan login ulang**; **seluruh karyawan** wajib login/verifikasi ulang.
-* **Produksi:** Wajib memakai domain terverifikasi di Resend sebagai `From` (SPF/DKIM/DMARC aktif).
-
----
-
-## 6. Spesifikasi API Backend (Draft v1.1)
-
-| Method | Endpoint | Role / Guard | Fungsi |
+| Method | Endpoint | Guard / Otorisasi | Fungsi |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/api/v1/auth/bootstrap` | Firebase ID Token | Registrasi perusahaan + profil admin awal |
-| `POST` | `/api/v1/members/join` | Firebase ID Token | Ajukan masuk perusahaan (`pending`) memakai kode aktif |
-| `POST` | `/api/v1/members/{uid}/approve` | `admin` | Setujui user, tetapkan `role`/`scopes`, aktifkan broadcast |
-| `DELETE` | `/api/v1/members/{uid}` | `admin` | Cabut/hapus akses user & invalidasi cache |
-| `POST` | `/api/v1/codes/rotate-manual` | `admin` | Rotasi kode manual anti-bocor + broadcast Resend |
-| `GET` | `/api/v1/journals` | `admin`, `supervisor`, `staff` (scoped) | Daftar jurnal sesuai `company_id` & `scope` |
-| `POST` | `/api/v1/journals` | `admin`, `staff` (scoped) | Buat jurnal `draft` |
-| `POST` | `/api/v1/journals/{id}/submit` | `admin`, `staff` (scoped) | Ajukan jurnal ke `pending_review` |
-| `POST` | `/api/v1/journals/{id}/approve` | `admin` atau `supervisor` | Catat keputusan dual-approval; posting jika keduanya `approved` |
-| `POST` | `/api/v1/journals/{id}/reverse` | `admin` | Buat jurnal pembalik untuk jurnal `posted` |
-| `GET` | `/api/v1/cashflow/quarterly` | `admin`, `supervisor` | Hitung & ambil agregasi *cashflow* kuartalan deterministik |
-| `POST` | `/api/v1/audits/run` | `admin`, `supervisor` | Buat *snapshot* `data_sha256`, panggil Gemini, verifikasi, simpan ke `ai_audit_runs` & `ai_audit_findings` |
-| `GET` | `/api/v1/audits/runs` | `admin`, `supervisor` | Riwayat *run* audit AI per `period_id` |
-| `GET` | `/api/v1/audits/runs/{run_id}` | `admin`, `supervisor` | Detail *run* audit beserta `summary_json`, `data_sha256`, dan temuan |
-| `GET` | `/api/v1/audits/findings` | `admin`, `supervisor` | Daftar temuan AI dengan filter `severity`, `category`, atau `status` |
-| `PATCH` | `/api/v1/audits/findings/{finding_id}` | `admin`, `supervisor` | Update status temuan (`open` / `acknowledged` / `resolved` / `false_positive`) + catatan reviewer |
-| `POST` | `/api/v1/ai/chat` | `admin`, `supervisor` | Tanya-jawab *read-only* berbasis *snapshot* `run_id` / `period_id` |
-| `GET` | `/api/v1/ai/status` | `admin` | Cek provider Gemini, model aktif, `AI_RULES_VERSION`, & checksum aturan |
-| `POST` | `/api/v1/forecasts/1q` | `admin`, `supervisor` | Simulasi deterministik 1Q (`conservative`, `base`, `optimistic`) + narasi Gemini terverifikasi |
-| `GET` | `/api/v1/forecasts/{id}` | `admin`, `supervisor` | Detail proyeksi 1Q beserta label estimasi & `data_sha256` |
+| `PATCH` | `/api/v1/companies/:id/mode` | `owner` / main `admin` | Ubah `operating_mode` (`lean`/`growth`/`enterprise`), catat `audit_logs`, berlaku pada periode `OPEN`, auto-seed `ai_trace_rules` saat upgrade dari `lean` |
+| `POST` | `/api/v1/rbac/requests` | `division_admin` (own division) | Ajukan `role_change_request` dengan diff `old_permissions` vs `new_permissions`, TTL 7 hari, trigger email Resend |
+| `GET` | `/api/v1/rbac/requests` | `owner` / main `admin` / `division_admin` (own division) | Daftar antrean dengan diff view & status kedaluwarsa (`EXPIRED`) |
+| `POST` | `/api/v1/rbac/requests/:id/approve` | `owner` / main `admin` | Setujui permintaan (mendukung batch), update `company_members`, `member_version++`, invalidasi cache RBAC, kirim Resend, catat `audit_logs` |
+| `POST` | `/api/v1/rbac/requests/:id/reject` | `owner` / main `admin` | Tolak permintaan, kirim Resend, catat `audit_logs` |
+| `GET` | `/api/v1/periods/:id/checklists` | `module:action` sesuai divisi | Ambil status *close checklist* per divisi |
+| `PATCH` | `/api/v1/periods/:id/checklists` | `division` terkait / `accounting_gl` | Submit/verifikasi *close checklist* periode `OPEN` |
+| `POST` | `/api/v1/periods/:id/roll-forward` | `accounting_gl` / `owner` / `admin` | *Roll-forward* saldo akhir `LOCKED` ke saldo awal periode berikutnya |
+| `POST` | `/api/v1/ai-traces/run` | `internal_audit` / `internal_control` / `admin` | Jalankan AI Financial Tracer *read-only* dengan `trace_depth` otomatis dari `operating_mode` + `state_hash` |
+| `GET` | `/api/v1/ai-traces/rules` | `admin` / `internal_control` | Ambil aturan AI aktif (default *read-only* pada `lean`) |
+| `PUT` | `/api/v1/ai-traces/rules` | `admin` / `internal_control` (non-`lean`) | Simpan aturan AI kustom. **Wajib ditolak `403` `code: "FEATURE_NOT_AVAILABLE_IN_MODE"` pada `lean`** |
+| `GET` | `/api/v1/ai-traces/:id/findings` | `module:action` (`view`) | Daftar temuan AI beserta status & `suggested_adjustment` |
+| `POST` | `/api/v1/ai-traces/findings/:id/review` | `internal_audit` / `internal_control` / `admin` (SoD) | Review temuan (`APPROVED` / `REJECTED` / `NEEDS_REVISION`) + `audit_logs` |
+| `GET` | `/api/v1/executive/dashboard?period_id=...` | `executive` / `owner` / `admin` | Payload 6 chart **khusus** dari `executive_snapshots` periode `LOCKED` |
+
+### Kode Error Standar Tambahan
+* **`MEMBERSHIP_UPDATED`** (`409 Conflict` / `403 Forbidden`): `member_version` pada request tidak cocok dengan versi aktif di Firestore/cache.
+* **`FEATURE_NOT_AVAILABLE_IN_MODE`** (`403 Forbidden`): Percobaan menulis `ai_trace_rules` saat `operating_mode == "lean"`.
+* **`STALE_AI_TRACE_BLOCKING_LOCK`** (`409 Conflict`): Percobaan mengunci periode saat masih ada `ai_traces` berstatus `STALE` pada mode `enterprise`.
 
 ---
 
-## 7. Aturan Database, Transaksi & Tabel AI (Supabase PostgreSQL)
+## 5. Rumus Finansial Deterministik & `state_hash`
 
-* **Tipe uang:** `NUMERIC(18, 2)` di SQL; di Golang gunakan *integer minor unit* atau `decimal` (hindari `float64`).
-* **Dual-Approval Atomik:** Posting hanya sah jika ada baris `approved` dari `admin` dan `supervisor` serta `fiscal_periods.status <> 'locked'`.
-* **Immutability & Keseimbangan:** Trigger `trg_guard_journal_period`, `trg_guard_posted_journal_mutation`, `trg_guard_posted_journal_lines`, dan constraint trigger `trg_check_journal_balanced` (`DEFERRABLE INITIALLY DEFERRED`).
-* **Tabel tambahan proyeksi 1Q (`ai_forecast_runs`):** Simpan `id`, `company_id`, `period_id`, `horizon_days`, `data_sha256`, `rule_version`, `rules_sha256`, `model_name`, `baseline_json`, `scenarios_json`, `narrative_json`, `triggered_by_code`, `created_at`.
-* **RLS:** Aktifkan Row Level Security pada seluruh tabel finansial & AI di Supabase.
+Seluruh kalkulasi dijalankan di PostgreSQL/Go menggunakan *integer minor unit* atau *decimal* (dilarang `float64`):
+* **Keseimbangan Neraca:** `Total Assets == Total Liabilities + Total Equity` (toleransi = `0`).
+* **Arus Kas Tidak Langsung (*Indirect*):** `Operating Cash Flow = Net Income + Non-Cash Adjustments (Depreciation/Amortization) - ΔOperating Assets + ΔOperating Liabilities`.
+* **Margin:**
+  * `GPM = (Revenue - COGS) / Revenue`
+  * `OPM = EBIT / Revenue`
+  * `NPM = Net Income / Revenue`
+* **Leverage & Efisiensi:**
+  * `DAR = Total Liabilities / Total Assets`
+  * `DER = Total Liabilities / Total Equity`
+  * `TATO = Revenue / Average Total Assets`
+  * `Equity Multiplier = Average Total Assets / Average Total Equity`
+* **DuPont Decomposition:**
+  * `ROE = NPM × TATO × Equity Multiplier`
+* **Delta QoQ / YoY:** `(Current - Previous) / |Previous|` (kembalikan `null` bila penyebut = 0).
 
----
-
-## 8. Pipeline AI Modular, Gemini API & `verifier.go`
-1. **Agregasi & Simulasi Deterministik:** SQL/Go menghitung *cashflow* kuartalan, daftar anomali kandidat, atau simulasi 1Q (*opening cash*, AR/AP jatuh tempo, beban tetap/penyusutan).
-2. **Hashing & Aturan:** Backend menghitung `data_sha256` dan memuat aturan aktif dari `internal/ai/rules/<AI_RULES_VERSION>/` (beserta `rules_sha256` dari `manifest.json`).
-3. **Pemanggilan Gemini:** `internal/ai/client.go` memanggil Gemini API memakai *structured JSON output* (`response_schema.json`), `context.WithTimeout` (`AI_TIMEOUT_SECONDS`), dan *retry* terbatas (`AI_MAX_RETRIES`).
-4. **Verifikasi Output (`verifier.go`):**
-   * Validasi `rule_version` dan `data_sha256`.
-   * Buang/tolak temuan yang mengutip ID transaksi di luar *allowlist* hasil *query* Postgres.
-   * Bandingkan angka ringkasan utama dengan kalkulasi SQL/Go; tolak *run* jika terjadi penyimpangan.
-5. **Penyimpanan:** Simpan hasil terverifikasi ke `ai_audit_runs` & `ai_audit_findings` (audit) atau `ai_forecast_runs` (prediksi 1Q).
-
----
-
-## 9. Konfigurasi Environment (`.env.example`)
-```env
-APP_ENV=development
-APP_PORT=8080
-
-# Supabase PostgreSQL
-DATABASE_URL=postgresql://postgres:[PASSWORD]@db.[PROJECT_REF].supabase.co:5432/postgres?sslmode=require
-
-# Firebase Admin SDK, Firestore & Membership Cache
-FIREBASE_PROJECT_ID=
-FIREBASE_CREDENTIALS_FILE=./secrets/firebase-service-account.json
-MEMBER_CACHE_TTL_SECONDS=60
-
-# Resend Broadcast & Rotasi Kode
-RESEND_API_KEY=
-RESEND_FROM_EMAIL=no-reply@aruna.org
-CODE_PEPPER=
-ROUTINE_CODE_ROTATION_DAYS=7
-
-# Gemini AI Auditor & 1Q Forecaster (Tuning di ENV + Aturan di Folder)
-AI_PROVIDER=gemini
-GEMINI_API_KEY=
-AI_MODEL=gemini-2.5-flash
-AI_TIMEOUT_SECONDS=45
-AI_MAX_RETRIES=2
-AI_RULES_DIR=./internal/ai/rules
-AI_RULES_VERSION=v1.0.0
-FORECAST_HORIZON_DAYS=90
-AI_ANOMALY_RISK_THRESHOLD=70
-```
+### Komputasi `state_hash`
+`state_hash = SHA-256(canonical_json(company_id, period_id, sorted_posted_journal_ids_and_totals, sorted_subledger_checksums, period_balances_checksum))`
+* Setiap mutasi jurnal atau *sub-ledger* baru pada periode `OPEN` menghasilkan `state_hash` berbeda sehingga *trace* aktif dengan hash lama otomatis ditandai **`STALE`**.
 
 ---
 
-## 10. Rencana Pengujian & Kriteria Lolos
-* **Unit Test:** Konversi nominal uang, validasi dual-approval (`admin` + `supervisor`), generator `Idempotency-Key`, dan `verifier.go` (penolakan ID fiktif & *drift* angka).
-* **Integration Test (Postgres):** Blokir edit/hapus jurnal `posted`, blokir mutasi periode `locked`, dan gagalnya *posting* jurnal tidak seimbang.
-* **Security & Auth Test:** Penolakan token kedaluwarsa, isolasi antar `company_id`, dan pencabutan akses mantan karyawan tanpa menunggu rotasi kode.
-* **Audit & Forecast Reproducibility Test:** Dua kali *run* atas data kuartal yang sama menghasilkan `data_sha256` dan `rules_sha256` identik.
+## 6. Mapping `trace_depth` & Batasan Read-Only Gemini
+
+| `operating_mode` | `trace_depth` | Perilaku `STALE` | Aturan Kustom (`ai_trace_rules`) |
+| :--- | :--- | :--- | :--- |
+| `lean` | `basic` | Peringatan ringan pra-tutup buku | Dinonaktifkan (`403 FEATURE_NOT_AVAILABLE_IN_MODE`) |
+| `growth` | `standard` | Tracking aktif pada *close checklist* | Dasar dibuka (toleransi rekonsiliasi, *cut-off*, duplikasi) |
+| `enterprise` | `full` | Memblokir *lock* + notifikasi Resend wajib | Penuh per divisi (anomali, reklasifikasi, bobot SoD, *stale lock*) |
+
+### Batasan Tool-Calling Gemini (Read-Only)
+* Koneksi/tool yang diekspos ke Gemini hanya diizinkan melakukan pembacaan (*SELECT* agregasi/snapshot terfilter `company_id` & `period_id`).
+* Gemini **tidak memiliki** akses `INSERT`/`UPDATE`/`DELETE` ke tabel buku besar, maupun otoritas mengubah status `posted`/`LOCKED`.
+* Output Gemini diwajibkan sesuai JSON Schema dan diverifikasi oleh `verifier.go` sebelum disimpan sebagai `AI_SUGGESTED`.
+
+---
+
+## 7. Hook Notifikasi Resend (`arunaid.web.id`)
+| Event | Template / Subjek Ringkas | `Idempotency-Key` |
+| :--- | :--- | :--- |
+| `role_change_request` baru | Pengajuan perubahan role menunggu approval | `aruna-rbac-req/<company_id>/<request_id>/created` |
+| `role_change_request` diputuskan | Hasil `APPROVED`/`REJECTED` | `aruna-rbac-req/<company_id>/<request_id>/<status>` |
+| Rotasi kode perusahaan | Kode akses baru (rutin/manual) | `aruna-code/<company_id>/<cycle_id>/<recipient_email>` |
+| `ai_traces` menjadi `STALE` | Peringatan audit AI perlu re-trace | `aruna-ai-stale/<company_id>/<trace_id>/<state_hash_prefix>` |

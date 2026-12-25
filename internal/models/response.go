@@ -8,6 +8,7 @@ import (
 // APIResponse is the standard JSON envelope for all HTTP endpoints.
 type APIResponse struct {
 	Success bool   `json:"success"`
+	Code    string `json:"code,omitempty"`
 	Data    any    `json:"data,omitempty"`
 	Error   string `json:"error,omitempty"`
 }

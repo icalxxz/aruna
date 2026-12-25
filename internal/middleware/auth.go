@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"backend/internal/models"
@@ -74,6 +75,19 @@ func FirebaseAuth(verifier TokenVerifier) func(http.Handler) http.Handler {
 					Error:   "member account is not active",
 				})
 				return
+			}
+
+			// Enforce session epoch invalidation when client supplies X-Member-Version.
+			if rawVer := strings.TrimSpace(r.Header.Get("X-Member-Version")); rawVer != "" && ac.MemberVersion > 0 {
+				clientVer, err := strconv.Atoi(rawVer)
+				if err != nil || clientVer != ac.MemberVersion {
+					models.WriteJSON(w, http.StatusConflict, models.APIResponse{
+						Success: false,
+						Code:    "MEMBERSHIP_UPDATED",
+						Error:   "membership role or division has changed; please reset workspace and re-enter",
+					})
+					return
+				}
 			}
 
 			next.ServeHTTP(w, r.WithContext(WithAuthContext(r.Context(), ac)))

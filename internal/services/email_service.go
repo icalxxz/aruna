@@ -139,3 +139,72 @@ func formatCodeEmail(req CodeEmailRequest) (string, string) {
 	)
 	return subject, html
 }
+
+// EventEmailRequest holds parameters for deduplicated enterprise notification emails.
+type EventEmailRequest struct {
+	IdempotencyKey string
+	RecipientEmail string
+	Subject        string
+	HTMLBody       string
+}
+
+// SendEventEmail sends a deduplicated notification email via Resend (e.g. RBAC queue or AI STALE alert).
+func (s *EmailService) SendEventEmail(ctx context.Context, req EventEmailRequest) (string, error) {
+	if s == nil || s.APIKey == "" {
+		return "", fmt.Errorf("RESEND_API_KEY is not configured")
+	}
+	if !utils.IsValidEmail(req.RecipientEmail) {
+		return "", fmt.Errorf("invalid recipient email: %q", req.RecipientEmail)
+	}
+	if strings.TrimSpace(req.IdempotencyKey) == "" {
+		return "", fmt.Errorf("idempotency key cannot be empty")
+	}
+	if s.AppEnv == "production" && strings.EqualFold(s.FromEmail, "onboarding@resend.dev") {
+		return "", fmt.Errorf("onboarding@resend.dev is forbidden in production")
+	}
+
+	payload, err := json.Marshal(map[string]any{
+		"from":    s.FromEmail,
+		"to":      []string{req.RecipientEmail},
+		"subject": req.Subject,
+		"html":    req.HTMLBody,
+	})
+	if err != nil {
+		return "", fmt.Errorf("marshal resend payload: %w", err)
+	}
+
+	baseURL := strings.TrimRight(s.BaseURL, "/")
+	if baseURL == "" {
+		baseURL = defaultResendBaseURL
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/emails", bytes.NewReader(payload))
+	if err != nil {
+		return "", fmt.Errorf("build resend request: %w", err)
+	}
+	httpReq.Header.Set("Authorization", "Bearer "+s.APIKey)
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Idempotency-Key", req.IdempotencyKey)
+
+	client := s.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return "", fmt.Errorf("resend request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("read resend response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("resend error (%d): %s", resp.StatusCode, string(bodyBytes))
+	}
+	var result struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(bodyBytes, &result)
+	return result.ID, nil
+}

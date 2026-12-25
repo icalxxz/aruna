@@ -1,93 +1,108 @@
 # Business Specification Document (BSD) — **aruna.org**
 
-**Versi:** 1.1 (Synced with PRD v1.1 & AFD v1.1: Gemini API, Modular AI Rules, 1Q Forecast)  
-**Tanggal:** 20 Desember 2026  
+**Versi:** 2.0 (Synced with PRD v2.0 & `A.1.0.0.0.md`: Operating Modes, Soft-Switch, SoD, Permission Ceiling, `member_version`, AI Tracer Lifecycle)  
+**Tanggal:** 25 Desember 2026  
 **Pemilik Proyek:** Faishal Candra Adilah (`icalxxz`)  
 **Domain Target:** `aruna.org`  
 
 ---
 
-## 1. Tujuan Bisnis & Ruang Lingkup
-**aruna.org** menyediakan *backend* dan *dashboard* pengelolaan keuangan perusahaan yang mengombinasikan pencatatan buku besar *double-entry*, kontrol persetujuan ganda (*dual-approval*), rotasi kode akses berkala, siaran email otomatis, serta **AI Auditor & 1Q Forecaster** berbasis **Gemini API**.
-
-Keputusan bisnis utama yang dikunci pada dokumen ini:
-* **Sumber kebenaran keuangan:** Supabase (PostgreSQL) menampung seluruh data transaksi, jurnal, dokumen AR/AP, pembayaran, rekonsiliasi bank, aset tetap, *snapshot* periode, temuan AI Auditor, proyeksi 1Q (`ai_forecast_runs`), dan *audit log*.
-* **Identitas & keanggotaan:** Firebase Authentication (Google Sign-In) untuk autentikasi, dan Firestore untuk profil pengguna, `user_code`, keanggotaan perusahaan (`company_members`), *role*, *scope*, serta rotasi kode perusahaan.
-* **Siaran email:** Resend (`github.com/resend/resend-go/v4`) dengan `Idempotency-Key` per siklus dan penerima.
-* **Kalkulasi deterministik & AI berpagar:** Seluruh perhitungan nominal, arus kas kuartalan, dan simulasi dasar 1Q (90 hari) dihitung di SQL/Golang (`NUMERIC(18, 2)`). **Gemini API** digunakan sebagai pengoreksi, auditor, penganalisis anomali, dan narator skenario 1Q dengan aturan berversi di `internal/ai/rules/`, *tuning* operasional di `.env`, serta verifikasi ketat (`verifier.go`) agar tidak mengarang data.
+## 1. Tujuan Bisnis & Prinsip Sumber Kebenaran
+**aruna.org** menjaga konsistensi akuntansi akrual, pemisahan tugas (*Segregation of Duties* / SoD), dan auditabilitas penuh pada tiga mode operasi (**`lean`**, **`growth`**, **`enterprise`**).
+* **Buku besar & angka final:** Supabase PostgreSQL (`NUMERIC(18, 2)`, *composite FK*, *trigger* immutability, `executive_snapshots`).
+* **Identitas, hierarki divisi & RBAC:** Firebase Auth + Cloud Firestore (`company_members`, `role_change_requests`, *preset templates*, `member_version`).
+* **Notifikasi:** Resend (`arunaid.web.id`) dengan *deduplication*/*idempotency*.
+* **AI Financial Tracer:** Gemini API bersifat *read-only* terhadap data keuangan dan tidak pernah memutasi saldo secara langsung.
 
 ---
 
-## 2. Struktur Organisasi, Peran & Hak Akses
-
-| Peran / Scope | Tanggung Jawab Bisnis | Izin Operasional |
-| :--- | :--- | :--- |
-| **Admin** | Registrasi perusahaan, tata kelola akses, rotasi kode, tutup periode | Buat perusahaan, *approve/revoke/delete* user, *rotate* kode rutin/manual, *approval* jurnal (sisi 1), *lock* `fiscal_periods`, akses `audit_logs`, jalankan audit/forecast AI & cek `/api/v1/ai/status` |
-| **Supervisor** | Pengawasan & koreksi independen | *Approval* atau veto jurnal (sisi 2), isi alasan penolakan/revisi, tinjau `ai_audit_findings` & proyeksi 1Q |
-| **Staf Penjualan (AR)** | Piutang & tagihan pelanggan | Kelola `draft` `documents` (`sales_*`) dan data pelanggan sesuai `scope` |
-| **Staf Pembelian (AP)** | Utang & tagihan pemasok | Kelola `draft` `documents` (`purchase_*`) dan lampiran bukti sesuai `scope` |
-| **Kasir / Rekonsiliasi** | Arus kas masuk/keluar & mutasi bank | Catat `payments`, `payment_allocations`, dan pencocokan `bank_transactions` |
-| **Staf Aset (Opsional)** | Aset tetap & penyusutan | Kelola `fixed_assets` dan jadwal `depreciation_entries` |
-
-Perkiraan komposisi tim operasional awal: **4–7 orang** (1 Admin, 1 Supervisor khusus, dan 2–5 staf AR/AP/kasir/aset).
+## 2. Aturan Saldo Awal (`opening_balance`) & Roll-Forward
+1. **Roll-Forward dari Periode Terkunci:** Saldo akhir dari periode sebelumnya yang sudah berstatus **`LOCKED`** di-*roll-forward* secara deterministik menjadi `opening_balance` periode berikutnya.
+2. **Rincian Sub-Ledger Awal:** Sebelum periode operasional pertama ditutup, saldo awal wajib mencakup rincian Kas/Bank & *in-transit*, faktur terbuka AR/AP, Persediaan per SKU/gudang, Aset Tetap (harga perolehan, masa manfaat, akumulasi penyusutan), Beban Gaji Akrual, Pajak, dan Ekuitas/Modal.
+3. **Keseimbangan Wajib:** Total saldo awal aset wajib sama dengan total liabilitas ditambah ekuitas (`Assets = Liabilities + Equity`).
 
 ---
 
-## 3. Aturan Proses Bisnis
-
-### 3.1 Registrasi Perusahaan & Admin
-1. Admin masuk lewat Google Sign-In (Firebase Auth); *frontend* mengirim `Authorization: Bearer <idToken>` ke *backend* Golang.
-2. Golang memverifikasi token (`VerifyIDToken`), membuat `company_id` di Supabase Postgres, serta membuat profil/`user_code` admin dan kode awal (rutin 7-harian & manual/darurat) di Firestore.
-
-### 3.2 Onboarding & Persetujuan Karyawan
-1. Karyawan masuk lewat Google Sign-In dan berstatus `pending` (tidak memiliki akses ke data keuangan).
-2. Admin menyetujui akun, menetapkan `role` serta `scope` (`sales`, `procurement`, `treasury`, `assets`), mendaftarkan email ke daftar siaran, dan memvalidasi kode perusahaan aktif saat bergabung.
-
-### 3.3 Pencabutan / Penghapusan Karyawan
-1. Admin dapat menonaktifkan atau menghapus karyawan yang keluar/resign dari keanggotaan perusahaan dan daftar siaran.
-2. Status pencabutan harus langsung memblokir akses di *middleware* Golang (dengan *cache* ber-TTL singkat `MEMBER_CACHE_TTL_SECONDS` / *invalidation*), bukan menunggu masa berlaku kode habis.
-
-### 3.4 Kebijakan Rotasi Kode & Broadcast Email (Resend)
-| Jalur Kode | Pemicu | Penerima Email | Kebijakan Re-Login |
-| :--- | :--- | :--- | :--- |
-| **Kode Rutin (`ROUTINE_CODE_ROTATION_DAYS`)** | *Scheduler* / *cron* (default 7 hari, `cycleID` unik) | Admin + seluruh karyawan aktif | **Seluruh pengguna termasuk Admin** wajib login/verifikasi ulang |
-| **Kode Manual / Anti-Bocor** | Trigger manual Admin (antisipasi kebocoran kode) | Penerima aktif (karyawan & notifikasi sesuai aturan) | **Karyawan** wajib login/verifikasi ulang; **Admin tidak perlu login ulang** |
-
-* Pengiriman dilakukan satu per satu (bukan BCC massal) memakai header `Idempotency-Key`.
-* Produksi wajib menggunakan domain terverifikasi di Resend sebagai pengirim (`From`), bukan `onboarding@resend.dev`.
-
-### 3.5 Dual-Approval & Immutability Jurnal
-1. Transaksi masuk sebagai `draft` -> diajukan ke `pending_review`.
-2. Keputusan dicatat di `journal_approvals` untuk `admin` dan `supervisor`.
-3. Jurnal berubah menjadi `posted` **hanya jika** keduanya `approved` dan `fiscal_periods.status <> 'locked'`.
-4. Jika **Supervisor menolak** (hak veto), jurnal ditolak beserta `rejection_reason` untuk revisi.
-5. Jurnal `posted` dan barisnya bersifat *immutable*; koreksi wajib memakai *reversal entry*.
-
-### 3.6 Tata Kelola Audit AI, Anomali & Proyeksi 1Q
-1. Simulasi dasar *cashflow* kuartalan dan skenario 1Q (*conservative*, *base*, *optimistic*) dihitung deterministik di SQL/Golang.
-2. Aturan kebijakan, ambang anomali, dan *JSON Schema* disimpan terpisah di folder `internal/ai/rules/<AI_RULES_VERSION>/` agar mudah diperbarui tanpa mengubah logika inti.
-3. Parameter operasional (*timeout*, *retry*, model, *horizon* 90 hari, TTL *cache*) dikontrol lewat `.env`.
-4. Setiap *run* AI wajib melalui `verifier.go` sebelum disimpan ke `ai_audit_runs` & `ai_audit_findings` (audit) atau `ai_forecast_runs` (prediksi 1Q), dan proyeksi 1Q wajib dilabeli estimasi/skenario.
+## 3. Aturan Flow vs Stock Kuartalan (QoQ & YoY)
+* **Akun Stock (Neraca / *Balance Sheet*):** Diambil sebagai saldo **kumulatif per tanggal akhir periode** (`closing_balance`), tidak dijumlahkan antar kuartal.
+* **Akun Flow (Laba Rugi & Arus Kas):** Diambil sebagai **mutasi bersih selama rentang periode** (`start_date` s.d. `end_date`).
+* **Perbandingan QoQ:** Membandingkan periode `Q(n)` terhadap `Q(n-1)` yang telah `LOCKED` (atau periode pembanding yang setara).
+* **Perbandingan YoY:** Membandingkan periode `Q(n)` tahun `T` terhadap `Q(n)` tahun `T-1`.
+* **Rasio & DuPont:** Jika penyebut bernilai nol (mis. rata-rata aset/ekuitas = 0), sistem mengembalikan `null` / indikator `N/A` alih-alih `NaN`/`Infinity`.
 
 ---
 
-## 4. Aturan Integritas Data & Keuangan
-* **Mata uang & presisi:** Gunakan `NUMERIC(18, 2)` di Postgres dan *integer minor unit* / *decimal* di Golang; dilarang menggunakan `float64` untuk nominal uang.
-* **Keseimbangan buku besar:** Jurnal `posted` wajib memiliki minimal 2 baris dan total debit sama dengan total kredit.
-* **Isolasi *tenant*:** Setiap *query* Postgres difilter per `company_id` (dengan RLS aktif di Supabase) dan memakai *composite foreign key* lintas tabel finansial.
-* **Jejak audit AI:** Setiap *run* menyimpan `period_id`, `data_sha256`, `rule_version`, `model_name`, `prompt_version`, dan temuan terstruktur.
+## 4. Aturan Soft-Switch `operating_mode` (`OPEN` vs `LOCKED`)
+1. **Perubahan Bersifat *Forward-Looking*:** Mengubah mode (`lean` ↔ `growth` ↔ `enterprise`) melalui `PATCH /api/v1/companies/:id/mode` (khusus `owner`/`admin`) **hanya berlaku pada periode berstatus `OPEN`**.
+2. **Immutability Periode `LOCKED`:** Periode yang sudah `LOCKED` beserta `executive_snapshots`-nya tidak pernah diubah ulang maupun dihapus ketika mode dinaikkan atau diturunkan.
+3. **Downgrade Aman:** Penurunan mode hanya menyembunyikan divisi/modul non-inti di UI tanpa menghapus data historis atau log audit.
+4. **Auto-Seed Aturan AI saat Upgrade:** Saat berpindah dari `lean` ke `growth` atau `enterprise`, backend otomatis menanam (*seed*) *ruleset* default yang aman pada `ai_trace_rules` agar konfigurasi tidak pernah kosong.
+5. **Audit Trail:** Setiap perubahan mode wajib mencatat baris *append-only* pada `audit_logs` (`actor_uid`, `old_value`, `new_value`, `reason`, `timestamp`).
 
 ---
 
-## 5. Kontrak Integrasi & Struktur Proyek
-* **Struktur modular Golang:** `cmd/api`, `internal/config`, `internal/routes`, `internal/middleware`, `internal/models`, `internal/controllers`, `internal/services`, `internal/repositories`, `internal/ai` (termasuk `rules/` & `verifier.go`), `internal/utils`, serta `supabase/migrations/`.
-* **Koleksi Firestore:** `users`, `companies` (metadata & rotasi kode), `company_members` (`user_code`, `role`, `scope`, `status`, email broadcast), `code_rotation_logs`.
-* **Skema Supabase Postgres:** Tabel *ledger* & sub-ledger terupdate + `period_balances`, `ai_audit_runs`, `ai_audit_findings`, `ai_forecast_runs`, `audit_logs`.
+## 5. Maker → Checker → Approver, SoD & Permission Ceiling
+
+### 5.1 Pemisahan Tugas (SoD)
+* **Anti Self-Approval:** Pengguna yang sama (`actor_uid`) **dilarang** menjadi *maker* sekaligus *approver* (atau *dual approver*) pada jurnal maupun temuan AI yang sama.
+* **Dual Approval (`OPEN` period):**
+  * Mode **`lean`**: Persetujuan *owner*/main `admin` yang disederhanakan.
+  * Mode **`growth`** & **`enterprise`**: *Maker → Checker → Dual Approval* (`admin` + `supervisor` / `internal_control`) wajib sebelum jurnal berubah menjadi `posted`.
+* **Aktor `executive`:** Hanya memiliki hak baca (*read-only*) terhadap `executive_snapshots` yang berstatus **`LOCKED`** dan tidak boleh membuat, mengajukan, atau menyetujui jurnal harian.
+
+### 5.2 Permission Ceiling untuk `division_admin`
+* `division_admin` hanya boleh mengajukan `role_change_requests` untuk anggota di dalam **`division`-nya sendiri**.
+* `division_admin` **dilarang** mengusulkan:
+  * Akses lintas divisi (*cross-division escalation*).
+  * Izin sensitif seperti `periods:lock` atau modifikasi hak akses divisi `internal_audit`.
+  * Persetujuan terhadap permintaannya sendiri (*self-approval*).
+
+### 5.3 Siklus `role_change_requests` & TTL Expiry
+1. `division_admin` mengajukan draf perubahan (`status: PENDING_APPROVAL`) yang menyimpan *diff* `old_permissions` vs `new_permissions`.
+2. Mendukung persetujuan/penolakan satuan maupun *batch* oleh `owner`/main `admin`.
+3. **Automatic TTL (`expires_at`):** Default **7 hari**. Permintaan yang melewati `expires_at` otomatis dianggap kedaluwarsa (`EXPIRED`) dan tidak dapat disetujui tanpa pengajuan ulang.
+4. Seluruh keputusan (`APPROVED`/`REJECTED`) memicu notifikasi email Resend dan baris *append-only* `audit_logs`.
 
 ---
 
-## 6. Kriteria Penerimaan (Acceptance Criteria)
-* *Request* tanpa Firebase ID Token yang valid atau dengan status keanggotaan nonaktif/terhapus ditolak (`401`/`403`).
-* *Job* rotasi rutin dan rotasi manual tidak mengirim email duplikat saat terjadi *retry* (`Idempotency-Key` aktif).
-* Jurnal tidak dapat berstatus `posted` bila salah satu dari `admin` atau `supervisor` berstatus `rejected` atau belum `approved`, maupun bila periode `locked`.
-* Setiap laporan *cashflow* kuartalan dan proyeksi 1Q yang diproses AI memiliki `data_sha256` & `rule_version` yang cocok dengan *snapshot* data sumber serta lolos `verifier.go`.
+## 6. Invalidasi Sesi `member_version` (Transfer / Perubahan Role)
+1. Saat perubahan role/divisi atau transfer anggota berstatus **`APPROVED`**:
+   * Dokumen `company_members` diperbarui.
+   * Nilai integer **`member_version`** (*session epoch*) dinaikkan (`+1`).
+   * *Cache* RBAC di Go langsung di-*invalidate*.
+2. Setiap *request* API berikutnya yang membawa `member_version` usang wajib ditolak dengan HTTP **`409 Conflict`** atau **`403 Forbidden`** dan body **`code: "MEMBERSHIP_UPDATED"`**.
+3. Klien wajib me-reset *workspace* aktif dan meminta masuk kembali dengan konteks role terbaru (menggunakan **kode perusahaan rotasi aktif** saat bergabung/verifikasi ulang lintas perusahaan atau bila kebijakan perusahaan mewajibkannya).
+
+---
+
+## 7. Siklus Hidup AI Tracer (`AI_SUGGESTED` → `APPROVED` → `LOCKED`)
+
+### 7.1 Aturan Gating Kustomisasi AI (`ai_trace_rules`)
+* **`lean` (`basic`):** Konfigurasi aturan/threshold AI kustom **DINONAKTIFKAN**. API `PUT /api/v1/ai-traces/rules` ditolak dengan **`403 Forbidden`** dan **`code: "FEATURE_NOT_AVAILABLE_IN_MODE"`**.
+* **`growth` (`standard`):** Aturan dasar **DIBUKA** (toleransi rekonsiliasi, threshold *cut-off* hari, aturan duplikasi faktur).
+* **`enterprise` (`full`):** Aturan penuh per divisi **DIBUKA** (threshold anomali per divisi, aturan reklasifikasi, bobot risiko SoD, dan kebijakan *stale lock*).
+
+### 7.2 Siklus Temuan & Proteksi `STALE` Mode-Aware
+1. **Generate:** `ai_traces` mencatat `trace_depth` (`basic`|`standard`|`full`) dan `state_hash` deterministik dari data periode saat *run*. Seluruh temuan awal berstatus **`AI_SUGGESTED`**.
+2. **Review Manusia:** Reviewer berwenang (bukan *maker* objek terkait) memberi status **`APPROVED`**, **`REJECTED`**, atau **`NEEDS_REVISION`** disertai `review_note`.
+3. **Mutasi Baru → `STALE`:** Jika ada jurnal atau entri *sub-ledger* baru yang di-*post*/dimutasi pada periode `OPEN` yang sama setelah `trace` selesai, *trace* dan temuan aktif otomatis berubah menjadi **`STALE`**:
+   * `basic` (`lean`): Peringatan ringan sebelum tutup buku.
+   * `standard` (`growth`): Pelacakan aktif pada *close checklist* periode.
+   * `full` (`enterprise`): **Memblokir *period lock*** (*lock-blocking*) dan wajib mengirim notifikasi Resend (`arunaid.web.id`).
+4. **Publish Snapshot:** Hanya setelah temuan relevan ditinjau, jurnal penyesuaian dieksekusi lewat *double-entry* PostgreSQL, dan periode dikunci (**`LOCKED`**), sistem menerbitkan `executive_snapshots` untuk Executive Dashboard.
+
+---
+
+## 8. Aturan Rotasi Kode & Notifikasi Resend
+* **Kode Rutin (7 hari / `ROUTINE_CODE_ROTATION_DAYS`):** Broadcast ke admin & anggota aktif; seluruh pengguna termasuk admin wajib verifikasi ulang.
+* **Kode Manual / Anti-Bocor:** Broadcast ke penerima aktif; karyawan wajib verifikasi ulang, admin tetap aktif.
+* **Notifikasi Event Baru v2.0:** `role_change_request` baru, keputusan `APPROVED`/`REJECTED`, rotasi kode, dan invalidasi `STALE` AI (deduplikasi via `Idempotency-Key` / *rate limiting*).
+
+---
+
+## 9. Kriteria Penerimaan Bisnis (Acceptance Criteria)
+* `PATCH /api/v1/companies/:id/mode` dari `lean` ke `enterprise` tidak mengubah periode `LOCKED` dan menanam aturan AI default.
+* `division_admin` gagal mengajukan akses lintas divisi, `periods:lock`, atau modifikasi `internal_audit`.
+* Permintaan dengan `member_version` lama ditolak dengan `code: "MEMBERSHIP_UPDATED"`.
+* `PUT /api/v1/ai-traces/rules` pada mode `lean` ditolak dengan `403` dan `code: "FEATURE_NOT_AVAILABLE_IN_MODE"`.
+* Executive Dashboard hanya menampilkan data dari baris `executive_snapshots` milik periode `LOCKED`.
