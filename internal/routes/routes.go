@@ -246,6 +246,10 @@ func NewRouter(deps Dependencies) http.Handler {
 
 	// Sub-Ledger Master Data
 	if deps.SubledgerMasterController != nil {
+		mux.Handle("GET /api/v1/periods", withRoles(deps.SubledgerMasterController.ListPeriods, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff, models.RoleExecutive))
+		mux.Handle("POST /api/v1/periods", adminOnly(deps.SubledgerMasterController.CreatePeriod))
+		mux.Handle("GET /api/v1/accounts", withRoles(deps.SubledgerMasterController.ListAccounts, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff, models.RoleExecutive))
+		mux.Handle("POST /api/v1/accounts", adminOnly(deps.SubledgerMasterController.CreateAccount))
 		mux.Handle("GET /api/v1/parties", withRoles(deps.SubledgerMasterController.ListParties, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
 		mux.Handle("POST /api/v1/parties", adminOnly(deps.SubledgerMasterController.CreateParty))
 		mux.Handle("PATCH /api/v1/parties/{id}", adminOnly(deps.SubledgerMasterController.UpdateParty))

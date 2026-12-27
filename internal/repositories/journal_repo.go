@@ -27,6 +27,9 @@ func (r *PostgresJournalRepo) GetJournalByID(ctx context.Context, companyID, jou
 	if r == nil || r.pool == nil {
 		return nil, fmt.Errorf("postgres pool is not initialized")
 	}
+	if !utils.IsUUID(journalID) {
+		return nil, newUUIDValidationError("journal_id", journalID)
+	}
 
 	cid := pgCompanyID(companyID)
 	var entry models.JournalEntry
@@ -98,6 +101,19 @@ func (r *PostgresJournalRepo) ListJournals(ctx context.Context, companyID string
 func (r *PostgresJournalRepo) CreateJournal(ctx context.Context, entry *models.JournalEntry) error {
 	if r == nil || r.pool == nil {
 		return fmt.Errorf("postgres pool is not initialized")
+	}
+	if !utils.IsUUID(entry.PeriodID) {
+		return newUUIDValidationError("period_id", entry.PeriodID)
+	}
+	normRevID, err := utils.NormalizeOptionalUUID(entry.ReversalOfID, "reversal_of_id")
+	if err != nil {
+		return &ValidationError{Field: "reversal_of_id", Message: err.Error(), StatusCode: 400}
+	}
+	entry.ReversalOfID = normRevID
+	for i := range entry.Lines {
+		if !utils.IsUUID(entry.Lines[i].AccountID) {
+			return newUUIDValidationError(fmt.Sprintf("lines[%d].account_id", i), entry.Lines[i].AccountID)
+		}
 	}
 
 	cid, err := ensureCompanyRow(ctx, r.pool, entry.CompanyID, "")

@@ -159,11 +159,40 @@ func (c *SubledgerDocController) CreateDocument(w http.ResponseWriter, r *http.R
 	}
 	d.DocType = strings.TrimSpace(d.DocType)
 	d.DocNumber = strings.TrimSpace(d.DocNumber)
+	d.PeriodID = strings.TrimSpace(d.PeriodID)
+	d.PartyID = strings.TrimSpace(d.PartyID)
 	d.IssueDate = strings.TrimSpace(d.IssueDate)
 	d.DueDate = strings.TrimSpace(d.DueDate)
-	if !isValidDocType(d.DocType) || d.DocNumber == "" || strings.TrimSpace(d.PeriodID) == "" || strings.TrimSpace(d.PartyID) == "" || d.IssueDate == "" || d.DueDate == "" {
+	if !isValidDocType(d.DocType) || d.DocNumber == "" || d.PeriodID == "" || d.PartyID == "" || d.IssueDate == "" || d.DueDate == "" {
 		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "valid doc_type, doc_number, period_id, party_id, issue_date, and due_date are required"})
 		return
+	}
+	normIssue, err := utils.NormalizeDateYYYYMMDD(d.IssueDate)
+	if err != nil {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "issue_date: " + err.Error()})
+		return
+	}
+	normDue, err := utils.NormalizeDateYYYYMMDD(d.DueDate)
+	if err != nil {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "due_date: " + err.Error()})
+		return
+	}
+	d.IssueDate = normIssue
+	d.DueDate = normDue
+	if d.JournalID, err = utils.NormalizeOptionalUUID(d.JournalID, "journal_id"); err != nil {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: err.Error()})
+		return
+	}
+	for i := range d.Lines {
+		d.Lines[i].AccountID = strings.TrimSpace(d.Lines[i].AccountID)
+		if d.Lines[i].TaxCodeID, err = utils.NormalizeOptionalUUID(d.Lines[i].TaxCodeID, "tax_code_id"); err != nil {
+			models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: err.Error()})
+			return
+		}
+		if d.Lines[i].DimensionID, err = utils.NormalizeOptionalUUID(d.Lines[i].DimensionID, "dimension_id"); err != nil {
+			models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: err.Error()})
+			return
+		}
 	}
 	if !docScopeAllowed(ac, d.DocType) {
 		models.WriteJSON(w, http.StatusForbidden, models.APIResponse{Success: false, Error: "insufficient scope permissions for doc_type"})
@@ -195,7 +224,7 @@ func (c *SubledgerDocController) CreateDocument(w http.ResponseWriter, r *http.R
 	}
 
 	if err := c.store.CreateDocument(r.Context(), &d); err != nil {
-		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: err.Error()})
+		writeMappedError(w, err, http.StatusBadRequest)
 		return
 	}
 	if c.auditLog != nil {

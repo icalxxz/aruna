@@ -97,12 +97,20 @@ func (c *SubledgerAssetController) CreateFixedAsset(w http.ResponseWriter, r *ht
 	}
 	fa.AssetCode = strings.TrimSpace(fa.AssetCode)
 	fa.Name = strings.TrimSpace(fa.Name)
-	fa.AcquisitionDate = strings.TrimSpace(fa.AcquisitionDate)
+	fa.AssetAccountID = strings.TrimSpace(fa.AssetAccountID)
+	fa.ExpenseAccountID = strings.TrimSpace(fa.ExpenseAccountID)
+	fa.AccumDeprAccountID = strings.TrimSpace(fa.AccumDeprAccountID)
+	normAcqDate, err := utils.NormalizeDateYYYYMMDD(fa.AcquisitionDate)
+	if err != nil {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "acquisition_date: " + err.Error()})
+		return
+	}
+	fa.AcquisitionDate = normAcqDate
 	if fa.AssetCode == "" || fa.Name == "" || fa.AcquisitionDate == "" || fa.AcquisitionCost <= 0 || fa.SalvageValue < 0 || fa.SalvageValue > fa.AcquisitionCost || fa.UsefulLifeMonths <= 0 {
 		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "valid asset_code, name, acquisition_date, acquisition_cost, salvage_value, and useful_life_months are required"})
 		return
 	}
-	if strings.TrimSpace(fa.AssetAccountID) == "" || strings.TrimSpace(fa.ExpenseAccountID) == "" || strings.TrimSpace(fa.AccumDeprAccountID) == "" {
+	if fa.AssetAccountID == "" || fa.ExpenseAccountID == "" || fa.AccumDeprAccountID == "" {
 		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "asset_account_id, expense_account_id, and accum_depr_account_id are required"})
 		return
 	}
@@ -110,7 +118,7 @@ func (c *SubledgerAssetController) CreateFixedAsset(w http.ResponseWriter, r *ht
 	fa.Method = "straight_line"
 	fa.Status = "active"
 	if err := c.store.CreateFixedAsset(r.Context(), &fa); err != nil {
-		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: err.Error()})
+		writeMappedError(w, err, http.StatusBadRequest)
 		return
 	}
 	c.recordAudit(r.Context(), ac, "fixed_asset.create", "fixed_asset", fa.ID, map[string]any{
@@ -159,8 +167,19 @@ func (c *SubledgerAssetController) CreateDepreciationEntry(w http.ResponseWriter
 		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "invalid JSON body"})
 		return
 	}
-	if assetID == "" || strings.TrimSpace(de.PeriodID) == "" || strings.TrimSpace(de.DepreciationDate) == "" {
+	de.PeriodID = strings.TrimSpace(de.PeriodID)
+	if assetID == "" || de.PeriodID == "" || strings.TrimSpace(de.DepreciationDate) == "" {
 		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "asset id, period_id, and depreciation_date are required"})
+		return
+	}
+	normDeprDate, err := utils.NormalizeDateYYYYMMDD(de.DepreciationDate)
+	if err != nil {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "depreciation_date: " + err.Error()})
+		return
+	}
+	de.DepreciationDate = normDeprDate
+	if de.JournalID, err = utils.NormalizeOptionalUUID(de.JournalID, "journal_id"); err != nil {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: err.Error()})
 		return
 	}
 	if de.Amount <= 0 {
@@ -178,7 +197,7 @@ func (c *SubledgerAssetController) CreateDepreciationEntry(w http.ResponseWriter
 	de.CompanyID = ac.CompanyID
 	de.FixedAssetID = assetID
 	if err := c.store.CreateDepreciationEntry(r.Context(), &de); err != nil {
-		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: err.Error()})
+		writeMappedError(w, err, http.StatusBadRequest)
 		return
 	}
 	c.recordAudit(r.Context(), ac, "depreciation.record", "depreciation_entry", de.ID, map[string]any{

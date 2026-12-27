@@ -6,6 +6,28 @@ import (
 	"backend/internal/utils"
 )
 
+// FiscalPeriod represents an accounting fiscal period for a company.
+type FiscalPeriod struct {
+	ID        string `json:"id"`
+	CompanyID string `json:"company_id"`
+	Name      string `json:"name"`
+	StartDate string `json:"start_date"` // YYYY-MM-DD
+	EndDate   string `json:"end_date"`   // YYYY-MM-DD
+	Status    string `json:"status"`     // open | locked
+}
+
+// Account represents a Chart of Accounts (COA) entry for a company.
+type Account struct {
+	ID            string    `json:"id"`
+	CompanyID     string    `json:"company_id"`
+	Code          string    `json:"code"`
+	Name          string    `json:"name"`
+	AccountType   string    `json:"account_type"` // asset | liability | equity | revenue | expense
+	IsCashAccount bool      `json:"is_cash_account"`
+	IsActive      bool      `json:"is_active"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
 // Party represents a customer, vendor, employee, or combined counterparty.
 type Party struct {
 	ID        string    `json:"id"`

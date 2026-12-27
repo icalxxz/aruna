@@ -206,3 +206,90 @@ func (r *PostgresSubledgerMasterRepo) CreateFXRate(ctx context.Context, fx *mode
 		RETURNING id
 	`, fx.CompanyID, fx.BaseCurrency, fx.QuoteCurrency, fx.RateNumeric, fx.EffectiveDate, fx.Source).Scan(&fx.ID)
 }
+
+// --- Fiscal Periods ---
+
+func (r *PostgresSubledgerMasterRepo) ListPeriods(ctx context.Context, companyID, status string) ([]models.FiscalPeriod, error) {
+	query := `SELECT id, company_id, name, start_date::text, end_date::text, status
+		FROM fiscal_periods WHERE company_id = $1`
+	args := []any{pgCompanyID(companyID)}
+	if status != "" {
+		args = append(args, status)
+		query += fmt.Sprintf(` AND status = $%d`, len(args))
+	}
+	query += ` ORDER BY start_date DESC, name ASC`
+
+	rows, err := r.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list fiscal_periods: %w", err)
+	}
+	defer rows.Close()
+
+	out := []models.FiscalPeriod{}
+	for rows.Next() {
+		var p models.FiscalPeriod
+		if err := rows.Scan(&p.ID, &p.CompanyID, &p.Name, &p.StartDate, &p.EndDate, &p.Status); err != nil {
+			return nil, fmt.Errorf("scan fiscal_period: %w", err)
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (r *PostgresSubledgerMasterRepo) CreatePeriod(ctx context.Context, p *models.FiscalPeriod) error {
+	cid, err := ensureCompanyRow(ctx, r.pool, p.CompanyID, "")
+	if err != nil {
+		return err
+	}
+	p.CompanyID = cid
+	return r.pool.QueryRow(ctx, `
+		INSERT INTO fiscal_periods (company_id, name, start_date, end_date, status)
+		VALUES ($1, $2, $3::date, $4::date, $5)
+		RETURNING id
+	`, p.CompanyID, p.Name, p.StartDate, p.EndDate, p.Status).Scan(&p.ID)
+}
+
+// --- Chart of Accounts ---
+
+func (r *PostgresSubledgerMasterRepo) ListAccounts(ctx context.Context, companyID, accountType string, activeOnly bool) ([]models.Account, error) {
+	query := `SELECT id, company_id, code, name, account_type, is_cash_account, is_active, created_at
+		FROM accounts WHERE company_id = $1`
+	args := []any{pgCompanyID(companyID)}
+	if accountType != "" {
+		args = append(args, accountType)
+		query += fmt.Sprintf(` AND account_type = $%d`, len(args))
+	}
+	if activeOnly {
+		query += ` AND is_active = TRUE`
+	}
+	query += ` ORDER BY code ASC`
+
+	rows, err := r.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list accounts: %w", err)
+	}
+	defer rows.Close()
+
+	out := []models.Account{}
+	for rows.Next() {
+		var a models.Account
+		if err := rows.Scan(&a.ID, &a.CompanyID, &a.Code, &a.Name, &a.AccountType, &a.IsCashAccount, &a.IsActive, &a.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan account: %w", err)
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (r *PostgresSubledgerMasterRepo) CreateAccount(ctx context.Context, a *models.Account) error {
+	cid, err := ensureCompanyRow(ctx, r.pool, a.CompanyID, "")
+	if err != nil {
+		return err
+	}
+	a.CompanyID = cid
+	return r.pool.QueryRow(ctx, `
+		INSERT INTO accounts (company_id, code, name, account_type, is_cash_account, is_active)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		RETURNING id, created_at
+	`, a.CompanyID, a.Code, a.Name, a.AccountType, a.IsCashAccount, a.IsActive).Scan(&a.ID, &a.CreatedAt)
+}

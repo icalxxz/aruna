@@ -96,7 +96,7 @@ func (c *JournalController) CreateDraft(w http.ResponseWriter, r *http.Request) 
 	entry.CreatedByCode = ac.UserCode
 
 	if err := c.svc.CreateDraft(r.Context(), &entry); err != nil {
-		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: err.Error()})
+		writeMappedError(w, err, http.StatusBadRequest)
 		return
 	}
 	c.logMutation(r.Context(), ac, "journal.create_draft", entry.ID, map[string]any{

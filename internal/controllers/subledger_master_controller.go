@@ -9,9 +9,16 @@ import (
 	"backend/internal/middleware"
 	"backend/internal/models"
 	"backend/internal/repositories"
+	"backend/internal/utils"
 )
 
-// SubledgerMasterStore abstracts persistence for parties, dimensions, tax_codes, and fx_rates.
+// writeMappedError writes an APIResponse with HTTP status and field-aware message for Postgres/validation errors.
+func writeMappedError(w http.ResponseWriter, err error, defaultStatus int) {
+	status, msg := repositories.MapPGError(err, defaultStatus)
+	models.WriteJSON(w, status, models.APIResponse{Success: false, Error: msg})
+}
+
+// SubledgerMasterStore abstracts persistence for parties, dimensions, tax_codes, fx_rates, periods, and accounts.
 type SubledgerMasterStore interface {
 	ListParties(ctx context.Context, companyID, partyType string) ([]models.Party, error)
 	GetPartyByID(ctx context.Context, companyID, partyID string) (*models.Party, error)
@@ -26,6 +33,12 @@ type SubledgerMasterStore interface {
 
 	ListFXRates(ctx context.Context, companyID, baseCurrency, quoteCurrency string) ([]models.FXRate, error)
 	CreateFXRate(ctx context.Context, fx *models.FXRate) error
+
+	ListPeriods(ctx context.Context, companyID, status string) ([]models.FiscalPeriod, error)
+	CreatePeriod(ctx context.Context, p *models.FiscalPeriod) error
+
+	ListAccounts(ctx context.Context, companyID, accountType string, activeOnly bool) ([]models.Account, error)
+	CreateAccount(ctx context.Context, a *models.Account) error
 }
 
 // SubledgerMasterController handles master data endpoints for sub-ledgers.
@@ -352,12 +365,152 @@ func (c *SubledgerMasterController) CreateFXRate(w http.ResponseWriter, r *http.
 		fx.Source = "manual"
 	}
 	fx.CompanyID = ac.CompanyID
+	normDate, err := utils.NormalizeDateYYYYMMDD(fx.EffectiveDate)
+	if err != nil {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "effective_date: " + err.Error()})
+		return
+	}
+	fx.EffectiveDate = normDate
 	if err := c.store.CreateFXRate(r.Context(), &fx); err != nil {
-		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: err.Error()})
+		writeMappedError(w, err, http.StatusBadRequest)
 		return
 	}
 	c.recordAudit(r.Context(), ac, "fx_rate.create", "fx_rate", fx.ID, map[string]any{
 		"pair": fx.BaseCurrency + "/" + fx.QuoteCurrency, "effective_date": fx.EffectiveDate, "rate_numeric": fx.RateNumeric,
 	})
 	models.WriteJSON(w, http.StatusCreated, models.APIResponse{Success: true, Data: fx})
+}
+
+// ListPeriods handles GET /api/v1/periods.
+func (c *SubledgerMasterController) ListPeriods(w http.ResponseWriter, r *http.Request) {
+	ac, ok := middleware.GetAuthContext(r.Context())
+	if !ok {
+		models.WriteJSON(w, http.StatusUnauthorized, models.APIResponse{Success: false, Error: "unauthorized"})
+		return
+	}
+	if c.store == nil {
+		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "master store not configured"})
+		return
+	}
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	if status != "" && status != "open" && status != "locked" {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "status must be open or locked"})
+		return
+	}
+	items, err := c.store.ListPeriods(r.Context(), ac.CompanyID, status)
+	if err != nil {
+		writeMappedError(w, err, http.StatusInternalServerError)
+		return
+	}
+	models.WriteJSON(w, http.StatusOK, models.APIResponse{Success: true, Data: items})
+}
+
+// CreatePeriod handles POST /api/v1/periods.
+func (c *SubledgerMasterController) CreatePeriod(w http.ResponseWriter, r *http.Request) {
+	ac, ok := middleware.GetAuthContext(r.Context())
+	if !ok {
+		models.WriteJSON(w, http.StatusUnauthorized, models.APIResponse{Success: false, Error: "unauthorized"})
+		return
+	}
+	if c.store == nil {
+		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "master store not configured"})
+		return
+	}
+	var p models.FiscalPeriod
+	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "invalid JSON body"})
+		return
+	}
+	p.Name = strings.TrimSpace(p.Name)
+	startDate, errStart := utils.NormalizeDateYYYYMMDD(p.StartDate)
+	endDate, errEnd := utils.NormalizeDateYYYYMMDD(p.EndDate)
+	if p.Name == "" || errStart != nil || errEnd != nil {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "name, valid start_date, and valid end_date are required"})
+		return
+	}
+	if endDate < startDate {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "end_date must be on or after start_date"})
+		return
+	}
+	p.StartDate = startDate
+	p.EndDate = endDate
+	p.CompanyID = ac.CompanyID
+	if strings.TrimSpace(p.Status) == "" {
+		p.Status = "open"
+	}
+	if p.Status != "open" && p.Status != "locked" {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "status must be open or locked"})
+		return
+	}
+	if err := c.store.CreatePeriod(r.Context(), &p); err != nil {
+		writeMappedError(w, err, http.StatusBadRequest)
+		return
+	}
+	c.recordAudit(r.Context(), ac, "period.create", "fiscal_period", p.ID, map[string]any{
+		"name": p.Name, "start_date": p.StartDate, "end_date": p.EndDate,
+	})
+	models.WriteJSON(w, http.StatusCreated, models.APIResponse{Success: true, Data: p})
+}
+
+// ListAccounts handles GET /api/v1/accounts.
+func (c *SubledgerMasterController) ListAccounts(w http.ResponseWriter, r *http.Request) {
+	ac, ok := middleware.GetAuthContext(r.Context())
+	if !ok {
+		models.WriteJSON(w, http.StatusUnauthorized, models.APIResponse{Success: false, Error: "unauthorized"})
+		return
+	}
+	if c.store == nil {
+		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "master store not configured"})
+		return
+	}
+	q := r.URL.Query()
+	accountType := strings.TrimSpace(q.Get("account_type"))
+	activeOnly := strings.TrimSpace(q.Get("is_active")) == "true"
+	items, err := c.store.ListAccounts(r.Context(), ac.CompanyID, accountType, activeOnly)
+	if err != nil {
+		writeMappedError(w, err, http.StatusInternalServerError)
+		return
+	}
+	models.WriteJSON(w, http.StatusOK, models.APIResponse{Success: true, Data: items})
+}
+
+// CreateAccount handles POST /api/v1/accounts.
+func (c *SubledgerMasterController) CreateAccount(w http.ResponseWriter, r *http.Request) {
+	ac, ok := middleware.GetAuthContext(r.Context())
+	if !ok {
+		models.WriteJSON(w, http.StatusUnauthorized, models.APIResponse{Success: false, Error: "unauthorized"})
+		return
+	}
+	if c.store == nil {
+		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "master store not configured"})
+		return
+	}
+	var a models.Account
+	if err := json.NewDecoder(r.Body).Decode(&a); err != nil {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "invalid JSON body"})
+		return
+	}
+	a.Code = strings.TrimSpace(a.Code)
+	a.Name = strings.TrimSpace(a.Name)
+	a.AccountType = strings.TrimSpace(a.AccountType)
+	switch a.AccountType {
+	case "asset", "liability", "equity", "revenue", "expense":
+	default:
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "account_type must be asset, liability, equity, revenue, or expense"})
+		return
+	}
+	if a.Code == "" || a.Name == "" {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "code and name are required"})
+		return
+	}
+	a.CompanyID = ac.CompanyID
+	a.IsActive = true
+	if err := c.store.CreateAccount(r.Context(), &a); err != nil {
+		writeMappedError(w, err, http.StatusBadRequest)
+		return
+	}
+	c.recordAudit(r.Context(), ac, "account.create", "account", a.ID, map[string]any{
+		"code": a.Code, "name": a.Name, "account_type": a.AccountType,
+	})
+	models.WriteJSON(w, http.StatusCreated, models.APIResponse{Success: true, Data: a})
 }

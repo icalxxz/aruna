@@ -10,6 +10,7 @@ import (
 	"backend/internal/middleware"
 	"backend/internal/models"
 	"backend/internal/repositories"
+	"backend/internal/utils"
 )
 
 // SubledgerTreasuryStore abstracts persistence for payments, bank accounts/transactions, and reconciliation matches.
@@ -116,9 +117,20 @@ func (c *SubledgerTreasuryController) CreatePayment(w http.ResponseWriter, r *ht
 	p.Direction = strings.TrimSpace(p.Direction)
 	p.Method = strings.TrimSpace(p.Method)
 	p.PaymentNumber = strings.TrimSpace(p.PaymentNumber)
+	p.PartyID = strings.TrimSpace(p.PartyID)
 	p.PaymentDate = strings.TrimSpace(p.PaymentDate)
-	if (p.Direction != "inbound" && p.Direction != "outbound") || p.PaymentNumber == "" || strings.TrimSpace(p.PartyID) == "" || p.PaymentDate == "" || p.Amount <= 0 {
+	if (p.Direction != "inbound" && p.Direction != "outbound") || p.PaymentNumber == "" || p.PartyID == "" || p.PaymentDate == "" || p.Amount <= 0 {
 		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "valid direction, payment_number, party_id, payment_date, and positive amount are required"})
+		return
+	}
+	normPayDate, err := utils.NormalizeDateYYYYMMDD(p.PaymentDate)
+	if err != nil {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "payment_date: " + err.Error()})
+		return
+	}
+	p.PaymentDate = normPayDate
+	if p.JournalID, err = utils.NormalizeOptionalUUID(p.JournalID, "journal_id"); err != nil {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: err.Error()})
 		return
 	}
 	switch p.Method {
@@ -174,7 +186,7 @@ func (c *SubledgerTreasuryController) CreatePayment(w http.ResponseWriter, r *ht
 	}
 
 	if err := c.store.CreatePayment(r.Context(), &p); err != nil {
-		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: err.Error()})
+		writeMappedError(w, err, http.StatusBadRequest)
 		return
 	}
 	meta := map[string]any{
@@ -214,7 +226,7 @@ func (c *SubledgerTreasuryController) AllocatePayment(w http.ResponseWriter, r *
 		return
 	}
 	if err := c.store.CreatePaymentAllocation(r.Context(), &alloc); err != nil {
-		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: err.Error()})
+		writeMappedError(w, err, http.StatusBadRequest)
 		return
 	}
 	c.recordAudit(r.Context(), ac, "payment.allocate", "payment_allocation", alloc.ID, map[string]any{
@@ -276,7 +288,7 @@ func (c *SubledgerTreasuryController) CreateBankAccount(w http.ResponseWriter, r
 	b.CompanyID = ac.CompanyID
 	b.IsActive = true
 	if err := c.store.CreateBankAccount(r.Context(), &b); err != nil {
-		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: err.Error()})
+		writeMappedError(w, err, http.StatusBadRequest)
 		return
 	}
 	c.recordAudit(r.Context(), ac, "bank_account.create", "bank_account", b.ID, map[string]any{

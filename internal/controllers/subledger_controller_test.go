@@ -75,6 +75,20 @@ func (s *stubSubledgerMasterStore) CreateFXRate(_ context.Context, fx *models.FX
 	fx.ID = "fx-1"
 	return nil
 }
+func (s *stubSubledgerMasterStore) ListPeriods(_ context.Context, _, _ string) ([]models.FiscalPeriod, error) {
+	return nil, nil
+}
+func (s *stubSubledgerMasterStore) CreatePeriod(_ context.Context, p *models.FiscalPeriod) error {
+	p.ID = "period-1"
+	return nil
+}
+func (s *stubSubledgerMasterStore) ListAccounts(_ context.Context, _, _ string, _ bool) ([]models.Account, error) {
+	return nil, nil
+}
+func (s *stubSubledgerMasterStore) CreateAccount(_ context.Context, a *models.Account) error {
+	a.ID = "acct-1"
+	return nil
+}
 
 type stubSubledgerDocStore struct {
 	docs        map[string]models.Document

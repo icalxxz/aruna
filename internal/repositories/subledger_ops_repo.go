@@ -72,6 +72,9 @@ func (r *PostgresSubledgerOpsRepo) ListDocuments(ctx context.Context, companyID,
 }
 
 func (r *PostgresSubledgerOpsRepo) GetDocumentByID(ctx context.Context, companyID, docID string) (*models.Document, error) {
+	if !utils.IsUUID(docID) {
+		return nil, newUUIDValidationError("document_id", docID)
+	}
 	cid := pgCompanyID(companyID)
 	var d models.Document
 	var subStr, taxStr, totStr string
@@ -129,6 +132,30 @@ func (r *PostgresSubledgerOpsRepo) GetDocumentByID(ctx context.Context, companyI
 }
 
 func (r *PostgresSubledgerOpsRepo) CreateDocument(ctx context.Context, d *models.Document) error {
+	if !utils.IsUUID(d.PeriodID) {
+		return newUUIDValidationError("period_id", d.PeriodID)
+	}
+	if !utils.IsUUID(d.PartyID) {
+		return newUUIDValidationError("party_id", d.PartyID)
+	}
+	normJournalID, err := utils.NormalizeOptionalUUID(d.JournalID, "journal_id")
+	if err != nil {
+		return &ValidationError{Field: "journal_id", Message: err.Error(), StatusCode: 400}
+	}
+	d.JournalID = normJournalID
+	for i := range d.Lines {
+		l := &d.Lines[i]
+		if !utils.IsUUID(l.AccountID) {
+			return newUUIDValidationError(fmt.Sprintf("lines[%d].account_id", i), l.AccountID)
+		}
+		if l.TaxCodeID, err = utils.NormalizeOptionalUUID(l.TaxCodeID, fmt.Sprintf("lines[%d].tax_code_id", i)); err != nil {
+			return &ValidationError{Field: "tax_code_id", Message: err.Error(), StatusCode: 400}
+		}
+		if l.DimensionID, err = utils.NormalizeOptionalUUID(l.DimensionID, fmt.Sprintf("lines[%d].dimension_id", i)); err != nil {
+			return &ValidationError{Field: "dimension_id", Message: err.Error(), StatusCode: 400}
+		}
+	}
+
 	cid, err := ensureCompanyRow(ctx, r.pool, d.CompanyID, "")
 	if err != nil {
 		return err
@@ -177,6 +204,9 @@ func (r *PostgresSubledgerOpsRepo) CreateDocument(ctx context.Context, d *models
 }
 
 func (r *PostgresSubledgerOpsRepo) UpdateDocumentStatus(ctx context.Context, companyID, docID, status string) error {
+	if !utils.IsUUID(docID) {
+		return newUUIDValidationError("document_id", docID)
+	}
 	tag, err := r.pool.Exec(ctx, `
 		UPDATE documents SET status = $3, updated_at = NOW()
 		WHERE company_id = $1 AND id = $2
@@ -225,6 +255,9 @@ func (r *PostgresSubledgerOpsRepo) ListAttachments(ctx context.Context, companyI
 }
 
 func (r *PostgresSubledgerOpsRepo) CreateAttachment(ctx context.Context, a *models.Attachment) error {
+	if !utils.IsUUID(a.EntityID) {
+		return newUUIDValidationError("entity_id", a.EntityID)
+	}
 	cid, err := ensureCompanyRow(ctx, r.pool, a.CompanyID, "")
 	if err != nil {
 		return err
@@ -273,6 +306,14 @@ func (r *PostgresSubledgerOpsRepo) ListPayments(ctx context.Context, companyID, 
 }
 
 func (r *PostgresSubledgerOpsRepo) CreatePayment(ctx context.Context, p *models.Payment) error {
+	if !utils.IsUUID(p.PartyID) {
+		return newUUIDValidationError("party_id", p.PartyID)
+	}
+	normJournalID, err := utils.NormalizeOptionalUUID(p.JournalID, "journal_id")
+	if err != nil {
+		return &ValidationError{Field: "journal_id", Message: err.Error(), StatusCode: 400}
+	}
+	p.JournalID = normJournalID
 	cid, err := ensureCompanyRow(ctx, r.pool, p.CompanyID, "")
 	if err != nil {
 		return err
@@ -291,6 +332,12 @@ func (r *PostgresSubledgerOpsRepo) CreatePayment(ctx context.Context, p *models.
 }
 
 func (r *PostgresSubledgerOpsRepo) CreatePaymentAllocation(ctx context.Context, alloc *models.PaymentAllocation) error {
+	if !utils.IsUUID(alloc.PaymentID) {
+		return newUUIDValidationError("payment_id", alloc.PaymentID)
+	}
+	if !utils.IsUUID(alloc.DocumentID) {
+		return newUUIDValidationError("document_id", alloc.DocumentID)
+	}
 	alloc.CompanyID = pgCompanyID(alloc.CompanyID)
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -385,6 +432,9 @@ func (r *PostgresSubledgerOpsRepo) ListBankAccounts(ctx context.Context, company
 }
 
 func (r *PostgresSubledgerOpsRepo) CreateBankAccount(ctx context.Context, b *models.BankAccount) error {
+	if !utils.IsUUID(b.AccountID) {
+		return newUUIDValidationError("account_id", b.AccountID)
+	}
 	cid, err := ensureCompanyRow(ctx, r.pool, b.CompanyID, "")
 	if err != nil {
 		return err
@@ -433,6 +483,9 @@ func (r *PostgresSubledgerOpsRepo) ListBankTransactions(ctx context.Context, com
 }
 
 func (r *PostgresSubledgerOpsRepo) CreateBankTransaction(ctx context.Context, bt *models.BankTransaction) error {
+	if !utils.IsUUID(bt.BankAccountID) {
+		return newUUIDValidationError("bank_account_id", bt.BankAccountID)
+	}
 	bt.CompanyID = pgCompanyID(bt.CompanyID)
 	return r.pool.QueryRow(ctx, `
 		INSERT INTO bank_transactions (company_id, bank_account_id, tx_date, external_ref, description, amount, direction, status)
@@ -442,6 +495,12 @@ func (r *PostgresSubledgerOpsRepo) CreateBankTransaction(ctx context.Context, bt
 }
 
 func (r *PostgresSubledgerOpsRepo) CreateReconciliationMatch(ctx context.Context, m *models.ReconciliationMatch) error {
+	if !utils.IsUUID(m.BankTransactionID) {
+		return newUUIDValidationError("bank_transaction_id", m.BankTransactionID)
+	}
+	if !utils.IsUUID(m.JournalLineID) {
+		return newUUIDValidationError("journal_line_id", m.JournalLineID)
+	}
 	m.CompanyID = pgCompanyID(m.CompanyID)
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -505,6 +564,9 @@ func (r *PostgresSubledgerOpsRepo) ListFixedAssets(ctx context.Context, companyI
 }
 
 func (r *PostgresSubledgerOpsRepo) GetFixedAssetByID(ctx context.Context, companyID, assetID string) (*models.FixedAsset, error) {
+	if !utils.IsUUID(assetID) {
+		return nil, newUUIDValidationError("fixed_asset_id", assetID)
+	}
 	var fa models.FixedAsset
 	var costStr, salvStr string
 	err := r.pool.QueryRow(ctx, `
@@ -528,6 +590,15 @@ func (r *PostgresSubledgerOpsRepo) GetFixedAssetByID(ctx context.Context, compan
 }
 
 func (r *PostgresSubledgerOpsRepo) CreateFixedAsset(ctx context.Context, fa *models.FixedAsset) error {
+	if !utils.IsUUID(fa.AssetAccountID) {
+		return newUUIDValidationError("asset_account_id", fa.AssetAccountID)
+	}
+	if !utils.IsUUID(fa.ExpenseAccountID) {
+		return newUUIDValidationError("expense_account_id", fa.ExpenseAccountID)
+	}
+	if !utils.IsUUID(fa.AccumDeprAccountID) {
+		return newUUIDValidationError("accum_depr_account_id", fa.AccumDeprAccountID)
+	}
 	cid, err := ensureCompanyRow(ctx, r.pool, fa.CompanyID, "")
 	if err != nil {
 		return err
@@ -578,6 +649,17 @@ func (r *PostgresSubledgerOpsRepo) ListDepreciationEntries(ctx context.Context, 
 }
 
 func (r *PostgresSubledgerOpsRepo) CreateDepreciationEntry(ctx context.Context, de *models.DepreciationEntry) error {
+	if !utils.IsUUID(de.FixedAssetID) {
+		return newUUIDValidationError("fixed_asset_id", de.FixedAssetID)
+	}
+	if !utils.IsUUID(de.PeriodID) {
+		return newUUIDValidationError("period_id", de.PeriodID)
+	}
+	normJournalID, err := utils.NormalizeOptionalUUID(de.JournalID, "journal_id")
+	if err != nil {
+		return &ValidationError{Field: "journal_id", Message: err.Error(), StatusCode: 400}
+	}
+	de.JournalID = normJournalID
 	de.CompanyID = pgCompanyID(de.CompanyID)
 	return r.pool.QueryRow(ctx, `
 		INSERT INTO depreciation_entries (company_id, fixed_asset_id, period_id, journal_id, depreciation_date, amount)
