@@ -24,11 +24,17 @@ type Config struct {
 	FirebaseCredentialsJSON string
 	MemberCacheTTL          time.Duration
 
-	// Resend Broadcast & Code Rotation
+	// Resend Email & OTP Authentication
 	ResendAPIKey            string
 	ResendFromEmail         string
+	OTPSecret               string
+	OTPTTL                  time.Duration
+	OTPResendCooldown       time.Duration
 	CodePepper              string
 	RoutineCodeRotationDays int
+
+	// CORS
+	CORSAllowedOrigins []string
 
 	// Gemini AI Auditor & 1Q Forecaster
 	AIProvider             string
@@ -60,6 +66,7 @@ func Load() (*Config, error) {
 
 		ResendAPIKey:    strings.TrimSpace(os.Getenv("RESEND_API_KEY")),
 		ResendFromEmail: getEnv("RESEND_FROM_EMAIL", "no-reply@aruna.org"),
+		OTPSecret:       strings.TrimSpace(os.Getenv("OTP_SECRET")),
 		CodePepper:      strings.TrimSpace(os.Getenv("CODE_PEPPER")),
 
 		AIProvider:     getEnv("AI_PROVIDER", "gemini"),
@@ -67,6 +74,13 @@ func Load() (*Config, error) {
 		AIModel:        getEnv("AI_MODEL", "gemini-2.5-flash"),
 		AIRulesDir:     getEnv("AI_RULES_DIR", "./internal/ai/rules"),
 		AIRulesVersion: getEnv("AI_RULES_VERSION", "v1.0.0"),
+
+		CORSAllowedOrigins: parseCSVEnv("CORS_ALLOWED_ORIGINS", []string{
+			"http://localhost:5173",
+			"http://127.0.0.1:5173",
+			"http://localhost:3000",
+			"http://127.0.0.1:3000",
+		}),
 	}
 
 	cacheTTLSeconds, err := getEnvInt("MEMBER_CACHE_TTL_SECONDS", 60)
@@ -77,6 +91,24 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("MEMBER_CACHE_TTL_SECONDS must be >= 0")
 	}
 	cfg.MemberCacheTTL = time.Duration(cacheTTLSeconds) * time.Second
+
+	otpTTLSeconds, err := getEnvInt("OTP_TTL_SECONDS", 300)
+	if err != nil {
+		return nil, err
+	}
+	if otpTTLSeconds <= 0 {
+		return nil, fmt.Errorf("OTP_TTL_SECONDS must be > 0")
+	}
+	cfg.OTPTTL = time.Duration(otpTTLSeconds) * time.Second
+
+	otpCooldownSeconds, err := getEnvInt("OTP_RESEND_COOLDOWN_SECONDS", 60)
+	if err != nil {
+		return nil, err
+	}
+	if otpCooldownSeconds < 0 {
+		return nil, fmt.Errorf("OTP_RESEND_COOLDOWN_SECONDS must be >= 0")
+	}
+	cfg.OTPResendCooldown = time.Duration(otpCooldownSeconds) * time.Second
 
 	rotationDays, err := getEnvInt("ROUTINE_CODE_ROTATION_DAYS", 7)
 	if err != nil {
@@ -145,8 +177,8 @@ func (c *Config) ValidateProduction() error {
 	if c.ResendAPIKey == "" {
 		missing = append(missing, "RESEND_API_KEY")
 	}
-	if c.CodePepper == "" {
-		missing = append(missing, "CODE_PEPPER")
+	if c.OTPSecret == "" && c.CodePepper == "" {
+		missing = append(missing, "OTP_SECRET (or CODE_PEPPER)")
 	}
 	if strings.EqualFold(c.ResendFromEmail, "onboarding@resend.dev") {
 		return fmt.Errorf("RESEND_FROM_EMAIL must use a verified domain in production, not onboarding@resend.dev")
@@ -175,4 +207,23 @@ func getEnvInt(key string, fallback int) (int, error) {
 		return 0, fmt.Errorf("%s must be a valid integer: %w", key, err)
 	}
 	return parsed, nil
+}
+
+func parseCSVEnv(key string, fallback []string) []string {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		trimmed := strings.TrimRight(strings.TrimSpace(p), "/")
+		if trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	if len(out) == 0 {
+		return fallback
+	}
+	return out
 }

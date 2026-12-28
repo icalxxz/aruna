@@ -1,5 +1,7 @@
 package models
 
+import "time"
+
 // Role defines the authorization role of a company member.
 type Role string
 
@@ -78,4 +80,15 @@ func (a AuthContext) HasPermission(permission string) bool {
 		}
 	}
 	return false
+}
+
+// VerifiedSession represents an HMAC-signed, HttpOnly session cookie payload issued only
+// after a user successfully completes email OTP verification.
+type VerifiedSession struct {
+	FirebaseUID   string    `json:"uid"`
+	Email         string    `json:"email"`
+	CompanyID     string    `json:"company_id"`
+	AccessType    string    `json:"access_type"`
+	OTPVerifiedAt time.Time `json:"otp_verified_at"`
+	ExpiresAt     time.Time `json:"expires_at"`
 }

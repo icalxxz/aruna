@@ -123,6 +123,14 @@ func (c *MemberController) ApproveMemberByEmail(w http.ResponseWriter, r *http.R
 	}
 
 	now := time.Now().UTC()
+	scopes := req.Scopes
+	if scopes == nil {
+		scopes = []models.Scope{}
+	}
+	roleScope := existing.RoleScope
+	if roleScope == "" && req.Role != models.RoleAdmin {
+		roleScope = models.RoleScopeViewer
+	}
 	member := models.CompanyMember{
 		CompanyID:        ac.CompanyID,
 		FirebaseUID:      existing.FirebaseUID,
@@ -130,8 +138,14 @@ func (c *MemberController) ApproveMemberByEmail(w http.ResponseWriter, r *http.R
 		DisplayName:      existing.DisplayName,
 		Email:            email,
 		Role:             req.Role,
-		Scopes:           req.Scopes,
+		Scopes:           scopes,
 		Status:           models.MemberStatusActive,
+		Group:            existing.Group,
+		Division:         existing.Division,
+		RoleScope:        roleScope,
+		RoleID:           existing.RoleID,
+		Permissions:      existing.Permissions,
+		MemberVersion:    existing.MemberVersion,
 		BroadcastOptedIn: req.BroadcastOptedIn,
 		JoinedAt:         &now,
 	}

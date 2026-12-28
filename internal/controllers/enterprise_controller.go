@@ -3,6 +3,7 @@ package controllers
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 
@@ -120,6 +121,10 @@ func (c *EnterpriseController) reviewRBACRequest(w http.ResponseWriter, r *http.
 		case errors.Is(err, services.ErrNotFound):
 			status = http.StatusNotFound
 		case errors.Is(err, services.ErrSelfApprovalForbidden):
+			log.Printf(
+				"RBAC review forbidden (SoD): request_id=%s company_id=%s approve=%t approver_uid=%s approver_email=%s",
+				r.PathValue("id"), ac.CompanyID, approve, ac.FirebaseUID, strings.ToLower(strings.TrimSpace(ac.Email)),
+			)
 			status = http.StatusForbidden
 		case errors.Is(err, services.ErrRequestExpired):
 			status = http.StatusConflict

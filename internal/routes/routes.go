@@ -124,15 +124,23 @@ func NewRouter(deps Dependencies) http.Handler {
 	if deps.AuthController != nil {
 		mux.HandleFunc("POST /api/v1/auth/check-availability", deps.AuthController.CheckAvailability)
 		mux.HandleFunc("POST /api/v1/auth/bootstrap", deps.AuthController.Bootstrap)
-		mux.HandleFunc("POST /api/v1/auth/operator/verify", deps.AuthController.VerifyOperator)
-		mux.HandleFunc("POST /api/v1/auth/forgot-password/verify", deps.AuthController.VerifyForgotPassword)
+		mux.HandleFunc("POST /api/v1/auth/otp/request", deps.AuthController.RequestLoginOTP)
+		mux.HandleFunc("GET /api/v1/auth/otp/status", deps.AuthController.GetOTPStatus)
+		mux.HandleFunc("POST /api/v1/auth/otp/verify", deps.AuthController.VerifyLoginOTP)
+		mux.HandleFunc("GET /api/v1/auth/me", deps.AuthController.GetMe)
+		mux.HandleFunc("POST /api/v1/auth/logout", deps.AuthController.Logout)
+		mux.HandleFunc("POST /api/v1/auth/forgot-password/otp/request", deps.AuthController.RequestForgotPasswordOTP)
 		mux.HandleFunc("POST /api/v1/auth/forgot-password/reset", deps.AuthController.ResetPassword)
 		mux.HandleFunc("POST /api/v1/members/join", deps.AuthController.Join)
 	} else {
 		mux.HandleFunc("POST /api/v1/auth/check-availability", notImplemented("auth/check-availability"))
 		mux.HandleFunc("POST /api/v1/auth/bootstrap", notImplemented("auth/bootstrap"))
-		mux.HandleFunc("POST /api/v1/auth/operator/verify", notImplemented("auth/operator/verify"))
-		mux.HandleFunc("POST /api/v1/auth/forgot-password/verify", notImplemented("auth/forgot-password/verify"))
+		mux.HandleFunc("POST /api/v1/auth/otp/request", notImplemented("auth/otp/request"))
+		mux.HandleFunc("GET /api/v1/auth/otp/status", notImplemented("auth/otp/status"))
+		mux.HandleFunc("POST /api/v1/auth/otp/verify", notImplemented("auth/otp/verify"))
+		mux.HandleFunc("GET /api/v1/auth/me", notImplemented("auth/me"))
+		mux.HandleFunc("POST /api/v1/auth/logout", notImplemented("auth/logout"))
+		mux.HandleFunc("POST /api/v1/auth/forgot-password/otp/request", notImplemented("auth/forgot-password/otp/request"))
 		mux.HandleFunc("POST /api/v1/auth/forgot-password/reset", notImplemented("auth/forgot-password/reset"))
 		mux.HandleFunc("POST /api/v1/members/join", notImplemented("members/join"))
 	}
@@ -313,5 +321,11 @@ func NewRouter(deps Dependencies) http.Handler {
 		mux.Handle("GET /api/v1/executive/dashboard", withRoles(deps.EnterpriseController.GetExecutiveDashboard, models.RoleAdmin, models.RoleSupervisor, models.RoleExecutive))
 	}
 
-	return middleware.Logger(middleware.CORS(mux))
+	var corsHandler func(http.Handler) http.Handler
+	if deps.Config != nil && len(deps.Config.CORSAllowedOrigins) > 0 {
+		corsHandler = middleware.CORSWithOrigins(deps.Config.CORSAllowedOrigins)
+	} else {
+		corsHandler = middleware.CORS
+	}
+	return middleware.Logger(corsHandler(mux))
 }

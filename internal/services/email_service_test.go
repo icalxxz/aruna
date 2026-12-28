@@ -66,3 +66,46 @@ func TestSendCompanyCodeEmailRejectsOnboardingInProd(t *testing.T) {
 		t.Fatal("expected onboarding@resend.dev to be rejected in production")
 	}
 }
+
+func TestSendOTPEmail(t *testing.T) {
+	var gotAuth, gotIdem string
+	var gotBody map[string]any
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotIdem = r.Header.Get("Idempotency-Key")
+		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"id": "otp_email_123"})
+	}))
+	defer server.Close()
+
+	svc := NewEmailService("re_test_key", "no-reply@aruna.org", "production")
+	svc.BaseURL = server.URL
+
+	id, err := svc.SendOTPEmail(context.Background(), OTPEmailRequest{
+		ChallengeID:    "chal-1",
+		RecipientEmail: "User@Aruna.org",
+		RecipientName:  "Budi",
+		CompanyName:    "PT Aruna",
+		OTPCode:        "04829",
+		Purpose:        models.OTPPurposeLogin,
+		TTLMinutes:     5,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if id != "otp_email_123" {
+		t.Errorf("got id %q, want otp_email_123", id)
+	}
+	if gotAuth != "Bearer re_test_key" {
+		t.Errorf("got auth %q", gotAuth)
+	}
+	if gotIdem != "aruna-otp/login/chal-1" {
+		t.Errorf("got Idempotency-Key %q", gotIdem)
+	}
+	if gotBody["subject"] != "[PT Aruna] Kode OTP Verifikasi Masuk" {
+		t.Errorf("unexpected subject: %v", gotBody["subject"])
+	}
+}

@@ -20,6 +20,7 @@ const (
 	colCompanyMembers    = "company_members"
 	colCodeRotationLogs  = "code_rotation_logs"
 	colCompanyAISettings = "company_ai_settings"
+	colOTPChallenges     = "otp_challenges"
 )
 
 // FirestoreMemberRepo manages identity profiles, company memberships, and code rotation logs in Firestore.
@@ -551,4 +552,181 @@ func (r *FirestoreMemberRepo) SaveCompanyAISettings(ctx context.Context, s model
 		return fmt.Errorf("save company ai settings %s: %w", s.CompanyID, err)
 	}
 	return nil
+}
+
+// GetCompanyByName finds a company by name (case-insensitive).
+func (r *FirestoreMemberRepo) GetCompanyByName(ctx context.Context, name string) (*models.CompanyProfile, error) {
+	if r == nil || r.client == nil {
+		return nil, fmt.Errorf("firestore client is not initialized")
+	}
+	target := strings.ToLower(strings.TrimSpace(name))
+	if target == "" {
+		return nil, fmt.Errorf("company name is required")
+	}
+	iter := r.client.Collection(colCompanies).Documents(ctx)
+	defer iter.Stop()
+	for {
+		doc, err := iter.Next()
+		if err == iterator.Done {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("query company by name: %w", err)
+		}
+		var profile models.CompanyProfile
+		if err := doc.DataTo(&profile); err != nil {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(profile.Name)) == target ||
+			strings.ToLower(strings.TrimSpace(profile.NameLower)) == target {
+			return &profile, nil
+		}
+	}
+	return nil, fmt.Errorf("company not found")
+}
+
+// GetUserByEmail finds a users/{uid} document by normalized email (returning nil, nil if not found).
+func (r *FirestoreMemberRepo) GetUserByEmail(ctx context.Context, email string) (*models.UserProfile, error) {
+	if r == nil || r.client == nil {
+		return nil, fmt.Errorf("firestore client is not initialized")
+	}
+	target := strings.ToLower(strings.TrimSpace(email))
+	if target == "" {
+		return nil, nil
+	}
+	iter := r.client.Collection(colUsers).Documents(ctx)
+	defer iter.Stop()
+	for {
+		doc, err := iter.Next()
+		if err == iterator.Done {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("query user by email: %w", err)
+		}
+		var u models.UserProfile
+		if err := doc.DataTo(&u); err != nil {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(u.Email)) == target {
+			if u.UID == "" {
+				u.UID = doc.Ref.ID
+			}
+			return &u, nil
+		}
+	}
+	return nil, nil
+}
+
+// SaveOTPChallenge writes an otp_challenges/{id} document.
+func (r *FirestoreMemberRepo) SaveOTPChallenge(ctx context.Context, challenge models.OTPChallenge) error {
+	if r == nil || r.client == nil {
+		return fmt.Errorf("firestore client is not initialized")
+	}
+	_, err := r.client.Collection(colOTPChallenges).Doc(challenge.ID).Set(ctx, challenge)
+	if err != nil {
+		return fmt.Errorf("save otp challenge %s: %w", challenge.ID, err)
+	}
+	return nil
+}
+
+// GetOTPChallenge retrieves an otp_challenges/{id} document.
+func (r *FirestoreMemberRepo) GetOTPChallenge(ctx context.Context, challengeID string) (*models.OTPChallenge, error) {
+	if r == nil || r.client == nil {
+		return nil, fmt.Errorf("firestore client is not initialized")
+	}
+	doc, err := r.client.Collection(colOTPChallenges).Doc(challengeID).Get(ctx)
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return nil, fmt.Errorf("otp challenge not found")
+		}
+		return nil, fmt.Errorf("get otp challenge %s: %w", challengeID, err)
+	}
+	var c models.OTPChallenge
+	if err := doc.DataTo(&c); err != nil {
+		return nil, fmt.Errorf("decode otp challenge %s: %w", challengeID, err)
+	}
+	return &c, nil
+}
+
+// UpdateOTPChallenge updates an otp_challenges/{id} document.
+func (r *FirestoreMemberRepo) UpdateOTPChallenge(ctx context.Context, challenge models.OTPChallenge) error {
+	if r == nil || r.client == nil {
+		return fmt.Errorf("firestore client is not initialized")
+	}
+	_, err := r.client.Collection(colOTPChallenges).Doc(challenge.ID).Set(ctx, challenge)
+	if err != nil {
+		return fmt.Errorf("update otp challenge %s: %w", challenge.ID, err)
+	}
+	return nil
+}
+
+// InvalidateActiveOTPChallenges marks all active OTP challenges for the same user/email & purpose as invalidated.
+func (r *FirestoreMemberRepo) InvalidateActiveOTPChallenges(ctx context.Context, firebaseUID, email string, purpose models.OTPPurpose) error {
+	if r == nil || r.client == nil {
+		return fmt.Errorf("firestore client is not initialized")
+	}
+	targetEmail := strings.ToLower(strings.TrimSpace(email))
+	iter := r.client.Collection(colOTPChallenges).
+		Where("purpose", "==", string(purpose)).
+		Where("invalidated", "==", false).
+		Documents(ctx)
+	defer iter.Stop()
+
+	for {
+		doc, err := iter.Next()
+		if err == iterator.Done {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("query active otp challenges: %w", err)
+		}
+		var c models.OTPChallenge
+		if err := doc.DataTo(&c); err != nil {
+			continue
+		}
+		match := (firebaseUID != "" && c.FirebaseUID == firebaseUID) ||
+			(targetEmail != "" && strings.EqualFold(c.Email, targetEmail))
+		if match {
+			_, _ = doc.Ref.Update(ctx, []firestore.Update{{Path: "invalidated", Value: true}})
+		}
+	}
+	return nil
+}
+
+// GetLatestOTPChallenge returns the most recent OTP challenge for a user/email & purpose.
+func (r *FirestoreMemberRepo) GetLatestOTPChallenge(ctx context.Context, firebaseUID, email string, purpose models.OTPPurpose) (*models.OTPChallenge, error) {
+	if r == nil || r.client == nil {
+		return nil, fmt.Errorf("firestore client is not initialized")
+	}
+	targetEmail := strings.ToLower(strings.TrimSpace(email))
+	iter := r.client.Collection(colOTPChallenges).
+		Where("purpose", "==", string(purpose)).
+		Documents(ctx)
+	defer iter.Stop()
+
+	var latest *models.OTPChallenge
+	for {
+		doc, err := iter.Next()
+		if err == iterator.Done {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("query latest otp challenge: %w", err)
+		}
+		var c models.OTPChallenge
+		if err := doc.DataTo(&c); err != nil {
+			continue
+		}
+		match := (firebaseUID != "" && c.FirebaseUID == firebaseUID) ||
+			(targetEmail != "" && strings.EqualFold(c.Email, targetEmail))
+		if !match {
+			continue
+		}
+		if latest == nil || c.CreatedAt.After(latest.CreatedAt) {
+			cp := c
+			latest = &cp
+		}
+	}
+	return latest, nil
 }

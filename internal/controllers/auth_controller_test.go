@@ -26,6 +26,19 @@ func (s stubRawVerifier) VerifyIDToken(_ context.Context, _ string) (*services.V
 	return s.id, s.err
 }
 
+type stubOTPEmailSender struct {
+	sent []services.OTPEmailRequest
+	err  error
+}
+
+func (s *stubOTPEmailSender) SendOTPEmail(_ context.Context, req services.OTPEmailRequest) (string, error) {
+	if s.err != nil {
+		return "", s.err
+	}
+	s.sent = append(s.sent, req)
+	return "email_" + req.ChallengeID, nil
+}
+
 type memOnboardingStore struct {
 	companies map[string]models.CompanyProfile
 	members   map[string]models.CompanyMember
@@ -52,6 +65,17 @@ func (s *memOnboardingStore) GetCompany(_ context.Context, id string) (*models.C
 		return nil, fmt.Errorf("not found")
 	}
 	return &c, nil
+}
+
+func (s *memOnboardingStore) GetCompanyByName(_ context.Context, name string) (*models.CompanyProfile, error) {
+	target := strings.ToLower(strings.TrimSpace(name))
+	for _, c := range s.companies {
+		if strings.ToLower(strings.TrimSpace(c.Name)) == target {
+			cp := c
+			return &cp, nil
+		}
+	}
+	return nil, fmt.Errorf("company not found")
 }
 
 func (s *memOnboardingStore) GetCompanyByCodeHash(_ context.Context, codeHash string) (*models.CompanyProfile, error) {
@@ -116,6 +140,17 @@ func (s *memOnboardingStore) GetUserByUID(_ context.Context, uid string) (*model
 	return &u, nil
 }
 
+func (s *memOnboardingStore) GetUserByEmail(_ context.Context, email string) (*models.UserProfile, error) {
+	target := strings.ToLower(strings.TrimSpace(email))
+	for _, u := range s.users {
+		if strings.ToLower(strings.TrimSpace(u.Email)) == target {
+			cp := u
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
 func (s *memOnboardingStore) UserEmailExists(_ context.Context, email string) (bool, error) {
 	target := strings.ToLower(strings.TrimSpace(email))
 	for _, u := range s.users {
@@ -136,13 +171,18 @@ func (s *memOnboardingStore) UserDisplayNameExists(_ context.Context, displayNam
 	return false, nil
 }
 
-func TestAuthBootstrapJoinVerifyAndUniqueness(t *testing.T) {
+func TestAuthBootstrapJoinAndOTPLoginFlow(t *testing.T) {
 	store := newMemOnboardingStore()
 	cache := middleware.NewMemberCache(1 * time.Minute)
-	adminID := &services.VerifiedIdentity{UID: "uid-admin", Email: "admin@aruna.org"}
-	ctrl := NewAuthController(stubRawVerifier{id: adminID}, store, cache, "pepper-secret", 7)
+	otpStore := services.NewMemoryOTPStore()
+	emailSender := &stubOTPEmailSender{}
+	otpSvc := services.NewOTPService(otpStore, emailSender, "otp-secret", 5*time.Minute, 0)
 
-	// Bootstrap company + admin -> users/{uid}.role must be "admin"
+	adminID := &services.VerifiedIdentity{UID: "uid-admin", Email: "admin@aruna.org"}
+	ctrl := NewAuthController(stubRawVerifier{id: adminID}, store, cache, "", 7)
+	ctrl.SetOTPService(otpSvc)
+
+	// Bootstrap company + admin -> users/{uid}.role must be "admin", no initial_code returned
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/bootstrap", bytes.NewBufferString(`{"company_name":"PT Aruna","full_name":"Admin Aruna"}`))
 	req.Header.Set("Authorization", "Bearer valid-token")
 	rec := httptest.NewRecorder()
@@ -150,14 +190,16 @@ func TestAuthBootstrapJoinVerifyAndUniqueness(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("Bootstrap got %d, want 201: %s", rec.Code, rec.Body.String())
 	}
+	if strings.Contains(rec.Body.String(), "initial_code") {
+		t.Fatalf("Bootstrap response should not contain legacy initial_code: %s", rec.Body.String())
+	}
 
 	var resp struct {
 		Success bool `json:"success"`
 		Data    struct {
-			Company     models.CompanyProfile `json:"company"`
-			Member      models.CompanyMember  `json:"member"`
-			User        models.UserProfile    `json:"user"`
-			InitialCode string                `json:"initial_code"`
+			Company models.CompanyProfile `json:"company"`
+			Member  models.CompanyMember  `json:"member"`
+			User    models.UserProfile    `json:"user"`
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
@@ -187,72 +229,242 @@ func TestAuthBootstrapJoinVerifyAndUniqueness(t *testing.T) {
 		}
 	}
 
-	// VerifyOperator allows valid admin + matching company name + valid code
-	opBody := fmt.Sprintf(`{"company_name":"PT Aruna","access_code":%q}`, resp.Data.InitialCode)
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/operator/verify", bytes.NewBufferString(opBody))
+	// Operator Login -> RequestLoginOTP sends 5-digit OTP via Resend without leaking OTP in response
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/otp/request", bytes.NewBufferString(`{"access_type":"operator"}`))
 	req.Header.Set("Authorization", "Bearer admin-token")
 	rec = httptest.NewRecorder()
-	ctrl.VerifyOperator(rec, req)
+	ctrl.RequestLoginOTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("VerifyOperator valid got %d, want 200: %s", rec.Code, rec.Body.String())
+		t.Fatalf("RequestLoginOTP operator got %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if len(emailSender.sent) != 1 {
+		t.Fatalf("expected 1 OTP email sent, got %d", len(emailSender.sent))
+	}
+	issuedOTP := emailSender.sent[0].OTPCode
+	if !services.IsValidNumericOTP5(issuedOTP) {
+		t.Fatalf("expected 5-digit numeric OTP, got %q", issuedOTP)
+	}
+	if strings.Contains(rec.Body.String(), issuedOTP) {
+		t.Fatalf("API response leaked plaintext OTP!")
 	}
 
-	// VerifyOperator rejects wrong company name
-	badOpBody := fmt.Sprintf(`{"company_name":"PT Lain","access_code":%q}`, resp.Data.InitialCode)
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/operator/verify", bytes.NewBufferString(badOpBody))
+	var otpReqResp struct {
+		Data struct {
+			OTPRequired bool   `json:"otp_required"`
+			ChallengeID string `json:"challenge_id"`
+			EmailMasked string `json:"email_masked"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&otpReqResp); err != nil {
+		t.Fatalf("decode otp request response: %v", err)
+	}
+	if !otpReqResp.Data.OTPRequired || otpReqResp.Data.ChallengeID == "" {
+		t.Fatalf("expected otp_required=true and challenge_id, got %+v", otpReqResp.Data)
+	}
+
+	// Wrong OTP -> 401
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/otp/verify", bytes.NewBufferString(fmt.Sprintf(`{"challenge_id":%q,"otp":"00000","access_type":"operator"}`, otpReqResp.Data.ChallengeID)))
+	if issuedOTP == "00000" {
+		req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/otp/verify", bytes.NewBufferString(fmt.Sprintf(`{"challenge_id":%q,"otp":"11111","access_type":"operator"}`, otpReqResp.Data.ChallengeID)))
+	}
 	req.Header.Set("Authorization", "Bearer admin-token")
 	rec = httptest.NewRecorder()
-	ctrl.VerifyOperator(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Errorf("VerifyOperator wrong company: got %d, want 403", rec.Code)
+	ctrl.VerifyLoginOTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong OTP got %d, want 401: %s", rec.Code, rec.Body.String())
 	}
 
-	// Join with access_code ONLY (no company_id) -> 202 pending, users/{uid}.role == "user"
-	staffCtrl := NewAuthController(stubRawVerifier{id: &services.VerifiedIdentity{UID: "uid-staff", Email: "staff@aruna.org"}}, store, cache, "pepper-secret", 7)
-	goodCodeOnly := fmt.Sprintf(`{"access_code":%q,"full_name":"Staf Satu"}`, resp.Data.InitialCode)
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/members/join", bytes.NewBufferString(goodCodeOnly))
+	// Valid OTP -> 200 and grants full session
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/otp/verify", bytes.NewBufferString(fmt.Sprintf(`{"challenge_id":%q,"otp":%q,"access_type":"operator"}`, otpReqResp.Data.ChallengeID, issuedOTP)))
+	req.Header.Set("Authorization", "Bearer admin-token")
+	rec = httptest.NewRecorder()
+	ctrl.VerifyLoginOTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid OTP got %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+
+	// Reusing same OTP -> 403 (single-use invalidation)
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/otp/verify", bytes.NewBufferString(fmt.Sprintf(`{"challenge_id":%q,"otp":%q,"access_type":"operator"}`, otpReqResp.Data.ChallengeID, issuedOTP)))
+	req.Header.Set("Authorization", "Bearer admin-token")
+	rec = httptest.NewRecorder()
+	ctrl.VerifyLoginOTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("replayed OTP got %d, want 403: %s", rec.Code, rec.Body.String())
+	}
+
+	// Join with company_name (no company code needed) -> 202 pending, users/{uid}.role == "user"
+	staffCtrl := NewAuthController(stubRawVerifier{id: &services.VerifiedIdentity{UID: "uid-staff", Email: "staff@aruna.org"}}, store, cache, "", 7)
+	staffCtrl.SetOTPService(otpSvc)
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/members/join", bytes.NewBufferString(`{"company_name":"pt aruna","full_name":"Staf Satu"}`))
 	req.Header.Set("Authorization", "Bearer staff-token")
 	rec = httptest.NewRecorder()
 	staffCtrl.Join(rec, req)
 	if rec.Code != http.StatusAccepted {
-		t.Fatalf("code-only join: got %d, want 202: %s", rec.Code, rec.Body.String())
+		t.Fatalf("company_name join: got %d, want 202: %s", rec.Code, rec.Body.String())
 	}
 	if store.users["uid-staff"].Role != "user" {
 		t.Errorf("expected users/uid-staff role='user', got %q", store.users["uid-staff"].Role)
 	}
 
-	// RBAC: regular user MUST be rejected from VerifyOperator (403)
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/operator/verify", bytes.NewBufferString(opBody))
+	// RBAC: regular user MUST be rejected from RequestLoginOTP with access_type=operator (403)
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/otp/request", bytes.NewBufferString(`{"access_type":"operator"}`))
 	req.Header.Set("Authorization", "Bearer staff-token")
 	rec = httptest.NewRecorder()
-	staffCtrl.VerifyOperator(rec, req)
+	staffCtrl.RequestLoginOTP(rec, req)
 	if rec.Code != http.StatusForbidden {
-		t.Errorf("staff trying VerifyOperator: got %d, want 403: %s", rec.Code, rec.Body.String())
+		t.Errorf("staff trying operator OTP: got %d, want 403: %s", rec.Code, rec.Body.String())
 	}
 
-	// Activate staff, then re-join must return 200 and NOT downgrade back to pending
+	// Regular user login OTP request succeeds (access_type=pengguna)
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/otp/request", bytes.NewBufferString(`{"access_type":"pengguna"}`))
+	req.Header.Set("Authorization", "Bearer staff-token")
+	rec = httptest.NewRecorder()
+	staffCtrl.RequestLoginOTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("staff RequestLoginOTP got %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+
+	// Activate staff, then verify GetMe WITHOUT OTP cookie returns 403 OTP_REQUIRED (anti-bypass)
 	m := store.members[resp.Data.Company.ID+"_uid-staff"]
 	m.Status = models.MemberStatusActive
 	store.members[resp.Data.Company.ID+"_uid-staff"] = m
 
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/members/join", bytes.NewBufferString(fmt.Sprintf(`{"access_code":%q}`, resp.Data.InitialCode)))
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
 	req.Header.Set("Authorization", "Bearer staff-token")
 	rec = httptest.NewRecorder()
-	staffCtrl.Join(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("active member re-login: got %d, want 200: %s", rec.Code, rec.Body.String())
-	}
-	if store.members[resp.Data.Company.ID+"_uid-staff"].Status != models.MemberStatusActive {
-		t.Errorf("active member was downgraded on re-login")
+	staffCtrl.GetMe(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("GetMe without OTP cookie got %d, want 403: %s", rec.Code, rec.Body.String())
 	}
 
-	// Join with wrong code -> 403
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/members/join", bytes.NewBufferString(`{"access_code":"WRONG"}`))
-	req.Header.Set("Authorization", "Bearer other-token")
+	// Complete OTP for staff -> must set HttpOnly session cookie (SameSite=Lax in dev)
+	staffOTP := emailSender.sent[len(emailSender.sent)-1].OTPCode
+	var staffOtpReq struct {
+		ChallengeID string
+	}
+	// Query active challenge read-only via GetOTPStatus
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/auth/otp/status", nil)
+	req.Header.Set("Authorization", "Bearer staff-token")
 	rec = httptest.NewRecorder()
-	staffCtrl.Join(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Errorf("wrong code: got %d, want 403", rec.Code)
+	staffCtrl.GetOTPStatus(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GetOTPStatus got %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	var statusResp struct {
+		Data struct {
+			Active      bool   `json:"active"`
+			ChallengeID string `json:"challenge_id"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&statusResp); err != nil {
+		t.Fatalf("decode otp status: %v", err)
+	}
+	if !statusResp.Data.Active || statusResp.Data.ChallengeID == "" {
+		t.Fatalf("expected active OTP challenge, got %+v", statusResp.Data)
+	}
+	staffOtpReq.ChallengeID = statusResp.Data.ChallengeID
+
+	staffCtrl.SetSessionConfig("test-session-secret", false)
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/otp/verify", bytes.NewBufferString(fmt.Sprintf(`{"challenge_id":%q,"otp":%q,"access_type":"pengguna"}`, staffOtpReq.ChallengeID, staffOTP)))
+	req.Header.Set("Authorization", "Bearer staff-token")
+	rec = httptest.NewRecorder()
+	staffCtrl.VerifyLoginOTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("staff VerifyLoginOTP got %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	cookies := rec.Result().Cookies()
+	if len(cookies) == 0 || cookies[0].Name != sessionCookieName {
+		t.Fatalf("expected %s cookie to be set, got %+v", sessionCookieName, cookies)
+	}
+	devCookie := cookies[0]
+	if !devCookie.HttpOnly || devCookie.SameSite != http.SameSiteLaxMode || devCookie.Secure {
+		t.Fatalf("unexpected dev cookie flags: HttpOnly=%v SameSite=%v Secure=%v", devCookie.HttpOnly, devCookie.SameSite, devCookie.Secure)
+	}
+
+	// GetMe WITH valid OTP-verified cookie -> 200
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	req.Header.Set("Authorization", "Bearer staff-token")
+	req.AddCookie(devCookie)
+	rec = httptest.NewRecorder()
+	staffCtrl.GetMe(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GetMe with cookie got %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+
+	// Logout clears cookie
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil)
+	rec = httptest.NewRecorder()
+	staffCtrl.Logout(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Logout got %d, want 200", rec.Code)
+	}
+	logoutCookies := rec.Result().Cookies()
+	if len(logoutCookies) == 0 || logoutCookies[0].MaxAge != -1 {
+		t.Fatalf("expected cleared cookie with MaxAge=-1, got %+v", logoutCookies)
+	}
+}
+
+func TestSessionCookieProductionPolicyAndRateLimit(t *testing.T) {
+	store := newMemOnboardingStore()
+	cache := middleware.NewMemberCache(1 * time.Minute)
+	otpStore := services.NewMemoryOTPStore()
+	emailSender := &stubOTPEmailSender{}
+	otpSvc := services.NewOTPService(otpStore, emailSender, "otp-secret", 5*time.Minute, 60*time.Second)
+
+	adminID := &services.VerifiedIdentity{UID: "uid-prod", Email: "prod@aruna.org"}
+	ctrl := NewAuthController(stubRawVerifier{id: adminID}, store, cache, "pepper", 7)
+	ctrl.SetOTPService(otpSvc)
+	ctrl.SetSessionConfig("prod-secret", true)
+	ctrl.SetOTPRateLimiters(
+		middleware.NewOTPRateLimiter(2, 15*time.Minute),
+		middleware.NewOTPRateLimiter(2, 15*time.Minute),
+	)
+
+	// Production cookie policy must be SameSite=None; Secure; HttpOnly
+	sameSite, secure := ctrl.sessionCookiePolicy()
+	if sameSite != http.SameSiteNoneMode || !secure {
+		t.Fatalf("expected production cookie SameSite=None; Secure, got SameSite=%v Secure=%v", sameSite, secure)
+	}
+
+	// Seed admin user & member
+	_ = store.SaveUser(context.Background(), models.UserProfile{UID: "uid-prod", Email: "prod@aruna.org", Role: "admin"})
+	_ = store.UpsertMember(context.Background(), models.CompanyMember{
+		CompanyID:   "co-1",
+		FirebaseUID: "uid-prod",
+		Email:       "prod@aruna.org",
+		Role:        models.RoleAdmin,
+		Status:      models.MemberStatusActive,
+	})
+
+	// 1st OTP request -> 200
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/otp/request", bytes.NewBufferString(`{"access_type":"operator"}`))
+	req.Header.Set("Authorization", "Bearer tok")
+	req.RemoteAddr = "203.0.113.10:1234"
+	rec := httptest.NewRecorder()
+	ctrl.RequestLoginOTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("1st request got %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2nd request within cooldown -> 429 OTP_COOLDOWN with resend_available_in
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/otp/request", bytes.NewBufferString(`{"access_type":"operator"}`))
+	req.Header.Set("Authorization", "Bearer tok")
+	req.RemoteAddr = "203.0.113.10:1234"
+	rec = httptest.NewRecorder()
+	ctrl.RequestLoginOTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests || !strings.Contains(rec.Body.String(), "OTP_COOLDOWN") {
+		t.Fatalf("2nd request got %d %s, want 429 OTP_COOLDOWN", rec.Code, rec.Body.String())
+	}
+
+	// 3rd request hits rate limiter -> 429 RATE_LIMITED
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/otp/request", bytes.NewBufferString(`{"access_type":"operator"}`))
+	req.Header.Set("Authorization", "Bearer tok")
+	req.RemoteAddr = "203.0.113.10:1234"
+	rec = httptest.NewRecorder()
+	ctrl.RequestLoginOTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests || !strings.Contains(rec.Body.String(), "RATE_LIMITED") {
+		t.Fatalf("3rd request got %d %s, want 429 RATE_LIMITED", rec.Code, rec.Body.String())
 	}
 }
 
@@ -269,11 +481,16 @@ func (u *stubPasswordUpdater) UpdatePassword(_ context.Context, uid, newPassword
 	return nil
 }
 
-func TestForgotPasswordVerifyAndReset(t *testing.T) {
+func TestForgotPasswordWithEmailOTP(t *testing.T) {
 	store := newMemOnboardingStore()
 	cache := middleware.NewMemberCache(1 * time.Minute)
+	otpStore := services.NewMemoryOTPStore()
+	emailSender := &stubOTPEmailSender{}
+	otpSvc := services.NewOTPService(otpStore, emailSender, "otp-secret", 5*time.Minute, 0)
+
 	adminID := &services.VerifiedIdentity{UID: "uid-admin", Email: "admin@aruna.org"}
-	ctrl := NewAuthController(stubRawVerifier{id: adminID}, store, cache, "pepper-secret", 7)
+	ctrl := NewAuthController(stubRawVerifier{id: adminID}, store, cache, "", 7)
+	ctrl.SetOTPService(otpSvc)
 	pwUpdater := &stubPasswordUpdater{}
 	auditLog := &stubAuditLogger{}
 	ctrl.SetPasswordUpdater(pwUpdater)
@@ -289,147 +506,108 @@ func TestForgotPasswordVerifyAndReset(t *testing.T) {
 	}
 	var bootResp struct {
 		Data struct {
-			Company     models.CompanyProfile `json:"company"`
-			InitialCode string                `json:"initial_code"`
+			Company models.CompanyProfile `json:"company"`
 		} `json:"data"`
 	}
-	if err := json.NewDecoder(rec.Body).Decode(&bootResp); err != nil {
-		t.Fatalf("decode bootstrap: %v", err)
-	}
-	code := bootResp.Data.InitialCode
+	_ = json.NewDecoder(rec.Body).Decode(&bootResp)
 	companyID := bootResp.Data.Company.ID
 
 	// Seed active staff and revoked staff
-	store.members[companyID+"_uid-staff"] = models.CompanyMember{
+	_ = store.SaveUser(context.Background(), models.UserProfile{
+		UID:         "uid-staff",
+		Email:       "staff@aruna.org",
+		DisplayName: "Staff Aruna",
+		Role:        "user",
+		CompanyID:   companyID,
+	})
+	_ = store.UpsertMember(context.Background(), models.CompanyMember{
 		CompanyID:   companyID,
 		FirebaseUID: "uid-staff",
 		UserCode:    "STF-1",
 		Email:       "staff@aruna.org",
 		Role:        models.RoleStaff,
 		Status:      models.MemberStatusActive,
-	}
-	store.members[companyID+"_uid-revoked"] = models.CompanyMember{
+	})
+	_ = store.SaveUser(context.Background(), models.UserProfile{
+		UID:         "uid-revoked",
+		Email:       "revoked@aruna.org",
+		DisplayName: "Revoked Aruna",
+		Role:        "user",
+		CompanyID:   companyID,
+	})
+	_ = store.UpsertMember(context.Background(), models.CompanyMember{
 		CompanyID:   companyID,
 		FirebaseUID: "uid-revoked",
 		UserCode:    "STF-2",
 		Email:       "revoked@aruna.org",
 		Role:        models.RoleStaff,
 		Status:      models.MemberStatusRevoked,
+	})
+
+	// Unknown email -> 404
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password/otp/request", bytes.NewBufferString(`{"email":"unknown@aruna.org"}`))
+	rec = httptest.NewRecorder()
+	ctrl.RequestForgotPasswordOTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown email got %d, want 404", rec.Code)
 	}
 
-	// Wrong company name -> 403
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password/verify", bytes.NewBufferString(fmt.Sprintf(`{"company_name":"PT Salah","access_code":%q}`, code)))
+	// Revoked user -> 403
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password/otp/request", bytes.NewBufferString(`{"email":"revoked@aruna.org"}`))
 	rec = httptest.NewRecorder()
-	ctrl.VerifyForgotPassword(rec, req)
+	ctrl.RequestForgotPasswordOTP(rec, req)
 	if rec.Code != http.StatusForbidden {
-		t.Fatalf("wrong company name got %d, want 403", rec.Code)
+		t.Fatalf("revoked user got %d, want 403", rec.Code)
 	}
 
-	// Wrong access code -> 403
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password/verify", bytes.NewBufferString(`{"company_name":"PT Aruna","access_code":"SALAH-1234"}`))
+	// Valid email -> 200 + sends OTP via Resend without leaking OTP
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password/otp/request", bytes.NewBufferString(`{"email":"STAFF@aruna.org"}`))
 	rec = httptest.NewRecorder()
-	ctrl.VerifyForgotPassword(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("wrong code got %d, want 403", rec.Code)
-	}
-
-	// Valid verify (case-insensitive company name) -> 200 + reset_token
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password/verify", bytes.NewBufferString(fmt.Sprintf(`{"company_name":"pt aruna","access_code":%q}`, code)))
-	rec = httptest.NewRecorder()
-	ctrl.VerifyForgotPassword(rec, req)
+	ctrl.RequestForgotPasswordOTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("valid verify got %d, want 200: %s", rec.Code, rec.Body.String())
+		t.Fatalf("valid forgot-password otp request got %d, want 200: %s", rec.Code, rec.Body.String())
 	}
-	var verifyResp struct {
+	if len(emailSender.sent) != 1 {
+		t.Fatalf("expected 1 OTP email, got %d", len(emailSender.sent))
+	}
+	otp := emailSender.sent[0].OTPCode
+	if strings.Contains(rec.Body.String(), otp) {
+		t.Fatalf("forgot password response leaked OTP!")
+	}
+	var otpResp struct {
 		Data struct {
-			Valid      bool   `json:"valid"`
-			ResetToken string `json:"reset_token"`
+			ChallengeID string `json:"challenge_id"`
 		} `json:"data"`
 	}
-	if err := json.NewDecoder(rec.Body).Decode(&verifyResp); err != nil {
-		t.Fatalf("decode verify: %v", err)
-	}
-	if !verifyResp.Data.Valid || verifyResp.Data.ResetToken == "" {
-		t.Fatalf("expected valid reset token, got %+v", verifyResp.Data)
-	}
-	token := verifyResp.Data.ResetToken
-
-	// Tampered token -> 403
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password/reset", bytes.NewBufferString(fmt.Sprintf(`{"reset_token":"bad.token","company_name":"PT Aruna","access_code":%q,"email":"staff@aruna.org","new_password":"NewPassword1!"}`, code)))
-	rec = httptest.NewRecorder()
-	ctrl.ResetPassword(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("tampered token got %d, want 403", rec.Code)
-	}
+	_ = json.NewDecoder(rec.Body).Decode(&otpResp)
 
 	// Weak password -> 400
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password/reset", bytes.NewBufferString(fmt.Sprintf(`{"reset_token":%q,"company_name":"PT Aruna","access_code":%q,"email":"staff@aruna.org","new_password":"weak"}`, token, code)))
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password/reset", bytes.NewBufferString(fmt.Sprintf(`{"challenge_id":%q,"email":"staff@aruna.org","otp":%q,"new_password":"weak"}`, otpResp.Data.ChallengeID, otp)))
 	rec = httptest.NewRecorder()
 	ctrl.ResetPassword(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("weak password got %d, want 400", rec.Code)
 	}
 
-	// Unknown email -> 404
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password/reset", bytes.NewBufferString(fmt.Sprintf(`{"reset_token":%q,"company_name":"PT Aruna","access_code":%q,"email":"outsider@other.com","new_password":"NewPassword1!"}`, token, code)))
-	rec = httptest.NewRecorder()
-	ctrl.ResetPassword(rec, req)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("unknown email got %d, want 404", rec.Code)
-	}
-
-	// Revoked member -> 403
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password/reset", bytes.NewBufferString(fmt.Sprintf(`{"reset_token":%q,"company_name":"PT Aruna","access_code":%q,"email":"revoked@aruna.org","new_password":"NewPassword1!"}`, token, code)))
-	rec = httptest.NewRecorder()
-	ctrl.ResetPassword(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("revoked member got %d, want 403", rec.Code)
-	}
-
-	// Reset password for staff (Pengguna) -> 200
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password/reset", bytes.NewBufferString(fmt.Sprintf(`{"reset_token":%q,"company_name":"PT Aruna","access_code":%q,"email":"STAFF@aruna.org","new_password":"NewPassword1!"}`, token, code)))
+	// Valid reset -> 200
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password/reset", bytes.NewBufferString(fmt.Sprintf(`{"challenge_id":%q,"email":"staff@aruna.org","otp":%q,"new_password":"NewPassword1!"}`, otpResp.Data.ChallengeID, otp)))
 	rec = httptest.NewRecorder()
 	ctrl.ResetPassword(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("staff reset got %d, want 200: %s", rec.Code, rec.Body.String())
+		t.Fatalf("valid reset got %d, want 200: %s", rec.Code, rec.Body.String())
 	}
 	if pwUpdater.updatedUID != "uid-staff" || pwUpdater.calls != 1 {
 		t.Fatalf("unexpected password updater call: %+v", pwUpdater)
 	}
-
-	// Reset password for admin (Operator) -> 200
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password/reset", bytes.NewBufferString(fmt.Sprintf(`{"reset_token":%q,"company_name":"PT Aruna","access_code":%q,"email":"admin@aruna.org","new_password":"AdminPassword2@"}`, token, code)))
-	rec = httptest.NewRecorder()
-	ctrl.ResetPassword(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("admin reset got %d, want 200: %s", rec.Code, rec.Body.String())
-	}
-	if pwUpdater.updatedUID != "uid-admin" || pwUpdater.calls != 2 {
-		t.Fatalf("unexpected password updater call for admin: %+v", pwUpdater)
+	if len(auditLog.entries) != 1 || auditLog.entries[0].Action != "auth.password_reset" {
+		t.Fatalf("expected auth.password_reset audit log, got %+v", auditLog.entries)
 	}
 
-	// Audit logs recorded without leaking plaintext passwords
-	if len(auditLog.entries) != 2 {
-		t.Fatalf("expected 2 audit entries, got %d", len(auditLog.entries))
-	}
-	for _, entry := range auditLog.entries {
-		if entry.Action != "auth.password_reset" {
-			t.Errorf("unexpected audit action: %s", entry.Action)
-		}
-		metaBytes, _ := json.Marshal(entry.Metadata)
-		if strings.Contains(string(metaBytes), "Password") {
-			t.Errorf("audit log leaked password metadata: %s", string(metaBytes))
-		}
-	}
-
-	// Rotating code cycle invalidates old reset_token -> 403
-	comp := store.companies[companyID]
-	comp.CodeCycleID = "rotated-cycle"
-	store.companies[companyID] = comp
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password/reset", bytes.NewBufferString(fmt.Sprintf(`{"reset_token":%q,"company_name":"PT Aruna","access_code":%q,"email":"staff@aruna.org","new_password":"AnotherPassword3#"}`, token, code)))
+	// Reusing OTP -> 403
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password/reset", bytes.NewBufferString(fmt.Sprintf(`{"challenge_id":%q,"email":"staff@aruna.org","otp":%q,"new_password":"AnotherPassword2!"}`, otpResp.Data.ChallengeID, otp)))
 	rec = httptest.NewRecorder()
 	ctrl.ResetPassword(rec, req)
 	if rec.Code != http.StatusForbidden {
-		t.Fatalf("stale cycle token got %d, want 403", rec.Code)
+		t.Fatalf("replayed OTP reset got %d, want 403", rec.Code)
 	}
 }

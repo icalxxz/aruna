@@ -85,34 +85,36 @@ func main() {
 	var logStore services.RotationLogStore
 	var memberStore controllers.MemberStore
 	var onboardingStore controllers.AuthOnboardingStore
-	var rotationStore services.CompanyRotationStore
+	var otpStore services.OTPStore
 	if memberRepo != nil {
 		logStore = memberRepo
 		memberStore = memberRepo
 		onboardingStore = memberRepo
-		rotationStore = memberRepo
+		otpStore = memberRepo
 	}
 	var rawVerifier controllers.RawTokenVerifier
 	if verifier != nil {
 		rawVerifier = verifier
 	}
+	otpSecret := cfg.OTPSecret
+	if otpSecret == "" {
+		otpSecret = cfg.CodePepper
+	}
+	otpSvc := services.NewOTPService(otpStore, emailService, otpSecret, cfg.OTPTTL, cfg.OTPResendCooldown)
 	rotationSvc := services.NewCodeRotationService(cfg.CodePepper, cfg.RoutineCodeRotationDays, emailService, logStore)
 	authCtrl := controllers.NewAuthController(rawVerifier, onboardingStore, memberCache, cfg.CodePepper, cfg.RoutineCodeRotationDays)
+	authCtrl.SetOTPService(otpSvc)
+	authCtrl.SetSessionConfig(otpSecret, cfg.AppEnv == "production")
+	authCtrl.SetOTPRateLimiters(
+		middleware.NewOTPRateLimiter(20, 15*time.Minute),
+		middleware.NewOTPRateLimiter(5, 15*time.Minute),
+	)
 	if verifier != nil {
 		authCtrl.SetPasswordUpdater(verifier)
 	}
 	codeCtrl := controllers.NewCodeController(rotationSvc)
 	memberCtrl := controllers.NewMemberController(memberStore, memberCache)
 	workspaceOpsCtrl := controllers.NewWorkspaceOpsController(memberRepo)
-
-	// Start background scheduler for routine 7-day code rotation when Firestore is active.
-	schedCtx, cancelSched := context.WithCancel(context.Background())
-	defer cancelSched()
-	if rotationStore != nil && cfg.CodePepper != "" {
-		scheduler := services.NewCodeRotationScheduler(rotationSvc, rotationStore, 1*time.Hour)
-		go scheduler.Start(schedCtx)
-		log.Printf("started routine code rotation scheduler (period=%dd)", cfg.RoutineCodeRotationDays)
-	}
 
 	var journalRepo services.JournalRepository
 	var cashflowRepo services.CashflowRepository

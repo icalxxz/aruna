@@ -190,10 +190,92 @@ func TestRBACDelegationCeilingAndExecutiveReadOnly(t *testing.T) {
 	if _, _, err := svc.ReviewRoleChangeRequest(context.Background(), divAdmin, req.ID, true, "self"); !errors.Is(err, services.ErrSelfApprovalForbidden) {
 		t.Fatalf("expected self-approval blocked, got %v", err)
 	}
-	owner := models.AuthContext{FirebaseUID: "uid-owner", CompanyID: "comp-1", Role: models.RoleAdmin, RoleScope: models.RoleScopeOwner, Status: models.MemberStatusActive}
+	owner := models.AuthContext{FirebaseUID: "uid-owner", Email: "owner@aruna.org", CompanyID: "comp-1", Role: models.RoleAdmin, RoleScope: models.RoleScopeOwner, Status: models.MemberStatusActive}
 	_, ver, err := svc.ReviewRoleChangeRequest(context.Background(), owner, req.ID, true, "ok")
 	if err != nil || ver != 1 {
 		t.Fatalf("expected approved with member_version=1, got ver=%d err=%v", ver, err)
+	}
+}
+
+func TestRBACSoDEmailNormalizationAndUIDChecks(t *testing.T) {
+	ctx := context.Background()
+	svc := services.NewEnterpriseService(nil, nil, nil)
+
+	requester := models.AuthContext{
+		FirebaseUID: "uid-requester",
+		Email:       "Requester@Aruna.org",
+		CompanyID:   "comp-1",
+		Role:        models.RoleSupervisor,
+		Division:    models.DivisionARBilling,
+		RoleScope:   models.RoleScopeDivisionAdmin,
+		Status:      models.MemberStatusActive,
+	}
+
+	req, err := svc.SubmitRoleChangeRequest(ctx, requester, models.RoleChangeRequest{
+		Division:       models.DivisionARBilling,
+		TargetUID:      "uid-target",
+		TargetEmail:    "  Target@Aruna.org ",
+		NewRoleScope:   models.RoleScopeChecker,
+		NewPermissions: []string{"ar_billing:view", "ar_billing:approve"},
+	})
+	if err != nil {
+		t.Fatalf("submit role request failed: %v", err)
+	}
+
+	// (b) Different UID, but SAME email with different casing/whitespace -> rejected by SoD
+	sameEmailApprover := models.AuthContext{
+		FirebaseUID: "uid-other-admin",
+		Email:       "  requester@aruna.org  ",
+		CompanyID:   "comp-1",
+		Role:        models.RoleAdmin,
+		RoleScope:   models.RoleScopeOwner,
+		Status:      models.MemberStatusActive,
+	}
+	if _, _, err := svc.ReviewRoleChangeRequest(ctx, sameEmailApprover, req.ID, true, "same email"); !errors.Is(err, services.ErrSelfApprovalForbidden) {
+		t.Fatalf("expected ErrSelfApprovalForbidden for same normalized email, got %v", err)
+	}
+
+	// Target self-approval (different UID, same target email) -> rejected by SoD
+	targetEmailApprover := models.AuthContext{
+		FirebaseUID: "uid-target-alt",
+		Email:       "target@aruna.org",
+		CompanyID:   "comp-1",
+		Role:        models.RoleAdmin,
+		RoleScope:   models.RoleScopeOwner,
+		Status:      models.MemberStatusActive,
+	}
+	if _, _, err := svc.ReviewRoleChangeRequest(ctx, targetEmailApprover, req.ID, true, "same target email"); !errors.Is(err, services.ErrSelfApprovalForbidden) {
+		t.Fatalf("expected ErrSelfApprovalForbidden for same target email, got %v", err)
+	}
+
+	// (c) Different email, but SAME UID -> rejected by SoD
+	sameUIDApprover := models.AuthContext{
+		FirebaseUID: "uid-requester",
+		Email:       "different-admin@aruna.org",
+		CompanyID:   "comp-1",
+		Role:        models.RoleAdmin,
+		RoleScope:   models.RoleScopeOwner,
+		Status:      models.MemberStatusActive,
+	}
+	if _, _, err := svc.ReviewRoleChangeRequest(ctx, sameUIDApprover, req.ID, true, "same uid"); !errors.Is(err, services.ErrSelfApprovalForbidden) {
+		t.Fatalf("expected ErrSelfApprovalForbidden for same UID, got %v", err)
+	}
+
+	// (a) Different email AND different UID -> approved successfully
+	validApprover := models.AuthContext{
+		FirebaseUID: "uid-owner-2",
+		Email:       "owner2@aruna.org",
+		CompanyID:   "comp-1",
+		Role:        models.RoleAdmin,
+		RoleScope:   models.RoleScopeOwner,
+		Status:      models.MemberStatusActive,
+	}
+	updated, ver, err := svc.ReviewRoleChangeRequest(ctx, validApprover, req.ID, true, "approved")
+	if err != nil {
+		t.Fatalf("expected approve success, got %v", err)
+	}
+	if updated.Status != models.RoleReqApproved || ver != 1 || updated.ReviewedByEmail != "owner2@aruna.org" {
+		t.Fatalf("unexpected approved result: status=%s ver=%d reviewed_by_email=%q", updated.Status, ver, updated.ReviewedByEmail)
 	}
 }
 

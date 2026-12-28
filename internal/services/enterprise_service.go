@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -192,26 +194,33 @@ func defaultRulesForMode(mode models.OperatingMode, division string) map[string]
 	return base
 }
 
+func normalizeIdentityEmail(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
+}
+
 // SubmitRoleChangeRequest creates a delegated PENDING_APPROVAL request with 7-day TTL.
+// RequestedByUID and RequestedByEmail are always derived from the verified server-side AuthContext.
 func (s *EnterpriseService) SubmitRoleChangeRequest(ctx context.Context, actor models.AuthContext, req models.RoleChangeRequest) (*models.RoleChangeRequest, error) {
 	if err := middleware.ValidateDelegatedRoleProposal(actor, req.Division, req.NewRoleScope, req.NewPermissions); err != nil {
 		return nil, err
 	}
 	now := s.nowFn().UTC()
 	out := &models.RoleChangeRequest{
-		ID:             newUUID(),
-		CompanyID:      actor.CompanyID,
-		Division:       req.Division,
-		RequestedByUID: actor.FirebaseUID,
-		TargetUID:      req.TargetUID,
-		OldRoleScope:   req.OldRoleScope,
-		NewRoleScope:   req.NewRoleScope,
-		OldPermissions: req.OldPermissions,
-		NewPermissions: req.NewPermissions,
-		Reason:         req.Reason,
-		Status:         models.RoleReqPending,
-		ExpiresAt:      now.Add(7 * 24 * time.Hour),
-		CreatedAt:      now,
+		ID:               newUUID(),
+		CompanyID:        actor.CompanyID,
+		Division:         req.Division,
+		RequestedByUID:   strings.TrimSpace(actor.FirebaseUID),
+		RequestedByEmail: normalizeIdentityEmail(actor.Email),
+		TargetUID:        strings.TrimSpace(req.TargetUID),
+		TargetEmail:      normalizeIdentityEmail(req.TargetEmail),
+		OldRoleScope:     req.OldRoleScope,
+		NewRoleScope:     req.NewRoleScope,
+		OldPermissions:   req.OldPermissions,
+		NewPermissions:   req.NewPermissions,
+		Reason:           req.Reason,
+		Status:           models.RoleReqPending,
+		ExpiresAt:        now.Add(7 * 24 * time.Hour),
+		CreatedAt:        now,
 	}
 
 	s.mu.Lock()
@@ -259,7 +268,24 @@ func (s *EnterpriseService) ReviewRoleChangeRequest(ctx context.Context, actor m
 		s.mu.Unlock()
 		return nil, 0, ErrNotFound
 	}
-	if r.RequestedByUID == actor.FirebaseUID {
+	actorUID := strings.TrimSpace(actor.FirebaseUID)
+	actorEmail := normalizeIdentityEmail(actor.Email)
+	requesterUID := strings.TrimSpace(r.RequestedByUID)
+	requesterEmail := normalizeIdentityEmail(r.RequestedByEmail)
+	targetUID := strings.TrimSpace(r.TargetUID)
+	targetEmail := normalizeIdentityEmail(r.TargetEmail)
+
+	sameRequesterID := actorUID != "" && requesterUID != "" && actorUID == requesterUID
+	sameRequesterEmail := actorEmail != "" && requesterEmail != "" && actorEmail == requesterEmail
+	sameTargetID := actorUID != "" && targetUID != "" && actorUID == targetUID
+	sameTargetEmail := actorEmail != "" && targetEmail != "" && actorEmail == targetEmail
+
+	if sameRequesterID || sameRequesterEmail || sameTargetID || sameTargetEmail {
+		log.Printf(
+			"SoD self-approval blocked: request_id=%s company_id=%s approver_uid=%s approver_email=%s requester_uid=%s requester_email=%s target_uid=%s target_email=%s reason=same_id:%t/%t,same_email:%t/%t",
+			r.ID, r.CompanyID, actorUID, actorEmail, requesterUID, requesterEmail, targetUID, targetEmail,
+			sameRequesterID, sameTargetID, sameRequesterEmail, sameTargetEmail,
+		)
 		s.mu.Unlock()
 		return nil, 0, ErrSelfApprovalForbidden
 	}
@@ -269,7 +295,8 @@ func (s *EnterpriseService) ReviewRoleChangeRequest(ctx context.Context, actor m
 		return nil, 0, ErrRequestExpired
 	}
 	now := s.nowFn().UTC()
-	r.ReviewedByUID = actor.FirebaseUID
+	r.ReviewedByUID = actorUID
+	r.ReviewedByEmail = actorEmail
 	r.ReviewNote = note
 	r.ReviewedAt = &now
 
@@ -296,12 +323,16 @@ func (s *EnterpriseService) ReviewRoleChangeRequest(ctx context.Context, actor m
 			EntityType: "role_change_request",
 			EntityID:   r.ID,
 			Metadata: map[string]any{
-				"actor_uid":      actor.FirebaseUID,
-				"target_uid":     r.TargetUID,
-				"division":       r.Division,
-				"old_value":      map[string]any{"role_scope": r.OldRoleScope, "permissions": r.OldPermissions},
-				"new_value":      map[string]any{"role_scope": r.NewRoleScope, "permissions": r.NewPermissions, "member_version": newVersion},
-				"reason":         note,
+				"actor_uid":          actorUID,
+				"actor_email":        actorEmail,
+				"requester_uid":      requesterUID,
+				"requester_email":    requesterEmail,
+				"target_uid":         targetUID,
+				"target_email":       targetEmail,
+				"division":           r.Division,
+				"old_value":          map[string]any{"role_scope": r.OldRoleScope, "permissions": r.OldPermissions},
+				"new_value":          map[string]any{"role_scope": r.NewRoleScope, "permissions": r.NewPermissions, "member_version": newVersion},
+				"reason":             note,
 			},
 		})
 	}

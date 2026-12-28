@@ -188,22 +188,25 @@ const (
 
 // RoleChangeRequest stores a delegated division role/permission change request with diff view & TTL.
 type RoleChangeRequest struct {
-	ID             string     `json:"id"`
-	CompanyID      string     `json:"company_id"`
-	Division       string     `json:"division"`
-	RequestedByUID string     `json:"requested_by_uid"`
-	TargetUID      string     `json:"target_uid"`
-	OldRoleScope   string     `json:"old_role_scope"`
-	NewRoleScope   string     `json:"new_role_scope"`
-	OldPermissions []string   `json:"old_permissions"`
-	NewPermissions []string   `json:"new_permissions"`
-	Reason         string     `json:"reason"`
-	Status         string     `json:"status"`
-	ExpiresAt      time.Time  `json:"expires_at"`
-	ReviewedByUID  string     `json:"reviewed_by_uid,omitempty"`
-	ReviewNote     string     `json:"review_note,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
-	ReviewedAt     *time.Time `json:"reviewed_at,omitempty"`
+	ID               string     `json:"id"`
+	CompanyID        string     `json:"company_id"`
+	Division         string     `json:"division"`
+	RequestedByUID   string     `json:"requested_by_uid"`
+	RequestedByEmail string     `json:"requested_by_email,omitempty"`
+	TargetUID        string     `json:"target_uid"`
+	TargetEmail      string     `json:"target_email,omitempty"`
+	OldRoleScope     string     `json:"old_role_scope"`
+	NewRoleScope     string     `json:"new_role_scope"`
+	OldPermissions   []string   `json:"old_permissions"`
+	NewPermissions   []string   `json:"new_permissions"`
+	Reason           string     `json:"reason"`
+	Status           string     `json:"status"`
+	ExpiresAt        time.Time  `json:"expires_at"`
+	ReviewedByUID    string     `json:"reviewed_by_uid,omitempty"`
+	ReviewedByEmail  string     `json:"reviewed_by_email,omitempty"`
+	ReviewNote       string     `json:"review_note,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
+	ReviewedAt       *time.Time `json:"reviewed_at,omitempty"`
 }
 
 // PeriodCloseChecklist tracks per-division close readiness for a fiscal period.

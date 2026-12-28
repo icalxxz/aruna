@@ -208,3 +208,60 @@ func (s *EmailService) SendEventEmail(ctx context.Context, req EventEmailRequest
 	_ = json.Unmarshal(bodyBytes, &result)
 	return result.ID, nil
 }
+
+// OTPEmailRequest holds parameters for sending a 5-digit login or password-reset OTP email via Resend.
+type OTPEmailRequest struct {
+	ChallengeID    string
+	RecipientEmail string
+	RecipientName  string
+	CompanyName    string
+	OTPCode        string
+	Purpose        models.OTPPurpose
+	TTLMinutes     int
+}
+
+// SendOTPEmail sends a single-recipient 5-digit OTP verification email via Resend.
+func (s *EmailService) SendOTPEmail(ctx context.Context, req OTPEmailRequest) (string, error) {
+	if strings.TrimSpace(req.ChallengeID) == "" {
+		return "", fmt.Errorf("challenge_id cannot be empty")
+	}
+	if strings.TrimSpace(req.OTPCode) == "" {
+		return "", fmt.Errorf("otp code cannot be empty")
+	}
+	ttlMinutes := req.TTLMinutes
+	if ttlMinutes <= 0 {
+		ttlMinutes = 5
+	}
+	company := strings.TrimSpace(req.CompanyName)
+	if company == "" {
+		company = "aruna"
+	}
+	greeting := "Halo,"
+	if name := strings.TrimSpace(req.RecipientName); name != "" {
+		greeting = fmt.Sprintf("Halo %s,", name)
+	}
+
+	var subject, actionLine string
+	if req.Purpose == models.OTPPurposePasswordReset {
+		subject = fmt.Sprintf("[%s] Kode OTP Reset Kata Sandi", company)
+		actionLine = "Gunakan kode OTP berikut untuk mengatur ulang kata sandi akun Anda:"
+	} else {
+		subject = fmt.Sprintf("[%s] Kode OTP Verifikasi Masuk", company)
+		actionLine = "Gunakan kode OTP berikut untuk menyelesaikan proses masuk ke akun Anda:"
+	}
+
+	htmlBody := fmt.Sprintf(
+		"<p>%s</p><p>%s</p>"+
+			"<p style=\"font-size:24px;font-weight:700;letter-spacing:6px;margin:16px 0;\"><code>%s</code></p>"+
+			"<p>Kode ini berlaku selama <strong>%d menit</strong> dan hanya dapat digunakan satu kali.</p>"+
+			"<p>Jika Anda tidak merasa melakukan permintaan ini, abaikan email ini.</p>",
+		greeting, actionLine, req.OTPCode, ttlMinutes,
+	)
+
+	return s.SendEventEmail(ctx, EventEmailRequest{
+		IdempotencyKey: fmt.Sprintf("aruna-otp/%s/%s", req.Purpose, req.ChallengeID),
+		RecipientEmail: req.RecipientEmail,
+		Subject:        subject,
+		HTMLBody:       htmlBody,
+	})
+}

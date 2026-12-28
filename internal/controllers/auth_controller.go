@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -35,6 +36,7 @@ type PasswordUpdater interface {
 type AuthOnboardingStore interface {
 	SaveCompany(ctx context.Context, company models.CompanyProfile) error
 	GetCompany(ctx context.Context, companyID string) (*models.CompanyProfile, error)
+	GetCompanyByName(ctx context.Context, name string) (*models.CompanyProfile, error)
 	GetCompanyByCodeHash(ctx context.Context, codeHash string) (*models.CompanyProfile, error)
 	CompanyNameExists(ctx context.Context, name string) (bool, error)
 	UpsertMember(ctx context.Context, m models.CompanyMember) error
@@ -42,27 +44,65 @@ type AuthOnboardingStore interface {
 	GetMemberByCompanyEmail(ctx context.Context, companyID, email string) (*models.CompanyMember, error)
 	SaveUser(ctx context.Context, u models.UserProfile) error
 	GetUserByUID(ctx context.Context, uid string) (*models.UserProfile, error)
+	GetUserByEmail(ctx context.Context, email string) (*models.UserProfile, error)
 	UserEmailExists(ctx context.Context, email string) (bool, error)
 	UserDisplayNameExists(ctx context.Context, displayName string) (bool, error)
 }
 
-const passwordResetTokenTTL = 10 * time.Minute
+const (
+	passwordResetTokenTTL = 10 * time.Minute
+	sessionCookieName     = "aruna_session"
+	defaultSessionTTL     = 7 * 24 * time.Hour
+)
 
 // CompanySyncer mirrors newly bootstrapped companies into PostgreSQL.
 type CompanySyncer interface {
 	EnsureCompany(ctx context.Context, companyID, name string) error
 }
 
-// AuthController handles onboarding, availability check, operator verification, password reset, and member join flows.
+// AuthController handles onboarding, availability check, email OTP authentication, password reset, and member join flows.
 type AuthController struct {
 	verifier        RawTokenVerifier
 	passwordUpdater PasswordUpdater
 	companySyncer   CompanySyncer
 	store           AuthOnboardingStore
+	otpSvc          *services.OTPService
 	cache           *middleware.MemberCache
 	auditLog        AuditLogger
+	ipRateLimiter   *middleware.OTPRateLimiter
+	mailRateLimiter *middleware.OTPRateLimiter
+	sessionSecret   string
+	isProduction    bool
 	codePepper      string
 	rotationDays    int
+}
+
+// SetSessionConfig configures the HMAC-signed HttpOnly session cookie issued after OTP verification.
+// In production (HTTPS), the cookie uses SameSite=None; Secure for cross-origin sessions.
+// In localhost development, it uses SameSite=Lax without Secure.
+func (c *AuthController) SetSessionConfig(secret string, isProduction bool) {
+	trimmed := strings.TrimSpace(secret)
+	if trimmed == "" {
+		buf := make([]byte, 32)
+		if _, err := rand.Read(buf); err == nil {
+			trimmed = hex.EncodeToString(buf)
+		} else {
+			trimmed = "aruna-dev-session-secret"
+		}
+	}
+	c.sessionSecret = trimmed
+	c.isProduction = isProduction
+}
+
+// SetOTPRateLimiters attaches per-IP and per-email rate limiters for OTP request endpoints.
+func (c *AuthController) SetOTPRateLimiters(ipLimiter, emailLimiter *middleware.OTPRateLimiter) {
+	c.ipRateLimiter = ipLimiter
+	c.mailRateLimiter = emailLimiter
+}
+
+// SetOTPService attaches the email OTP service used for login and password reset verification.
+func (c *AuthController) SetOTPService(svc *services.OTPService) {
+	c.otpSvc = svc
 }
 
 // SetCompanySyncer attaches an optional PostgreSQL company row syncer called during Bootstrap.
@@ -91,12 +131,22 @@ func NewAuthController(
 	if rotationDays <= 0 {
 		rotationDays = 7
 	}
+	sessionSecret := strings.TrimSpace(codePepper)
+	if sessionSecret == "" {
+		buf := make([]byte, 32)
+		if _, err := rand.Read(buf); err == nil {
+			sessionSecret = hex.EncodeToString(buf)
+		} else {
+			sessionSecret = "aruna-dev-session-secret"
+		}
+	}
 	return &AuthController{
-		verifier:     verifier,
-		store:        store,
-		cache:        cache,
-		codePepper:   strings.TrimSpace(codePepper),
-		rotationDays: rotationDays,
+		verifier:      verifier,
+		store:         store,
+		cache:         cache,
+		sessionSecret: sessionSecret,
+		codePepper:    strings.TrimSpace(codePepper),
+		rotationDays:  rotationDays,
 	}
 }
 
@@ -112,36 +162,33 @@ type bootstrapRequest struct {
 	FullName      string `json:"full_name"`
 }
 
-type operatorVerifyRequest struct {
-	CompanyName string `json:"company_name"`
-	AccessCode  string `json:"access_code"`
+type loginOTPRequest struct {
+	AccessType string `json:"access_type"` // "operator" | "pengguna"
+}
+
+type verifyOTPRequest struct {
+	ChallengeID string `json:"challenge_id"`
+	OTP         string `json:"otp"`
+	AccessType  string `json:"access_type"` // "operator" | "pengguna"
 }
 
 type joinRequest struct {
-	CompanyID  string `json:"company_id"`
-	AccessCode string `json:"access_code"`
-	UserCode   string `json:"user_code"`
-	FullName   string `json:"full_name"`
-}
-
-type forgotPasswordVerifyRequest struct {
+	CompanyID   string `json:"company_id"`
 	CompanyName string `json:"company_name"`
 	AccessCode  string `json:"access_code"`
+	UserCode    string `json:"user_code"`
+	FullName    string `json:"full_name"`
+}
+
+type forgotPasswordOTPRequest struct {
+	Email string `json:"email"`
 }
 
 type forgotPasswordResetRequest struct {
-	ResetToken  string `json:"reset_token"`
-	CompanyName string `json:"company_name"`
-	AccessCode  string `json:"access_code"`
+	ChallengeID string `json:"challenge_id"`
 	Email       string `json:"email"`
+	OTP         string `json:"otp"`
 	NewPassword string `json:"new_password"`
-}
-
-type passwordResetClaims struct {
-	CompanyID string `json:"cid"`
-	CycleID   string `json:"cyc"`
-	ExpiresAt int64  `json:"exp"`
-	Nonce     string `json:"n"`
 }
 
 // CheckAvailability handles POST /api/v1/auth/check-availability.
@@ -211,10 +258,6 @@ func (c *AuthController) Bootstrap(w http.ResponseWriter, r *http.Request) {
 		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "onboarding store not configured"})
 		return
 	}
-	if c.codePepper == "" {
-		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "CODE_PEPPER is not configured"})
-		return
-	}
 
 	var req bootstrapRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -272,26 +315,15 @@ func (c *AuthController) Bootstrap(w http.ResponseWriter, r *http.Request) {
 		models.WriteJSON(w, http.StatusInternalServerError, models.APIResponse{Success: false, Error: "failed to generate company id"})
 		return
 	}
-	initialCode, err := randomAccessCode()
-	if err != nil {
-		models.WriteJSON(w, http.StatusInternalServerError, models.APIResponse{Success: false, Error: "failed to generate initial access code"})
-		return
-	}
 
 	now := time.Now().UTC()
-	expiresAt := now.Add(time.Duration(c.rotationDays) * 24 * time.Hour)
-	cycleID := fmt.Sprintf("init-%s", now.Format("20060102"))
-
 	company := models.CompanyProfile{
-		ID:             companyID,
-		Name:           companyName,
-		NameLower:      strings.ToLower(companyName),
-		ActiveCodeHash: utils.HashCompanyCode(initialCode, c.codePepper),
-		CodeCycleID:    cycleID,
-		CodeExpiresAt:  &expiresAt,
-		CreatedByUID:   id.UID,
-		CreatedAt:      now,
-		UpdatedAt:      now,
+		ID:           companyID,
+		Name:         companyName,
+		NameLower:    strings.ToLower(companyName),
+		CreatedByUID: id.UID,
+		CreatedAt:    now,
+		UpdatedAt:    now,
 	}
 	if err := c.store.SaveCompany(r.Context(), company); err != nil {
 		models.WriteJSON(w, http.StatusInternalServerError, models.APIResponse{Success: false, Error: err.Error()})
@@ -343,17 +375,288 @@ func (c *AuthController) Bootstrap(w http.ResponseWriter, r *http.Request) {
 	models.WriteJSON(w, http.StatusCreated, models.APIResponse{
 		Success: true,
 		Data: map[string]any{
-			"company":      company,
-			"member":       member,
-			"user":         userProfile,
-			"initial_code": initialCode,
+			"company": company,
+			"member":  member,
+			"user":    userProfile,
 		},
 	})
 }
 
-// VerifyOperator handles POST /api/v1/auth/operator/verify.
-// Strictly checks Firestore role ("admin") and active company membership before granting Operator access.
-func (c *AuthController) VerifyOperator(w http.ResponseWriter, r *http.Request) {
+// validateLoginAccess enforces RBAC for operator vs pengguna login before issuing or verifying OTP.
+func (c *AuthController) validateLoginAccess(
+	ctx context.Context,
+	uid string,
+	accessType string,
+) (*models.UserProfile, *models.CompanyMember, *models.CompanyProfile, int, string) {
+	normType := strings.ToLower(strings.TrimSpace(accessType))
+	if normType == "" {
+		normType = "pengguna"
+	}
+
+	userProfile, err := c.store.GetUserByUID(ctx, uid)
+	if err != nil {
+		return nil, nil, nil, http.StatusInternalServerError, err.Error()
+	}
+
+	member, err := c.store.GetMemberByUID(ctx, uid)
+	if err != nil || member == nil {
+		if normType == "operator" {
+			return nil, nil, nil, http.StatusForbidden, "Akses ditolak: akun ini belum terdaftar sebagai Operator perusahaan."
+		}
+		return nil, nil, nil, http.StatusForbidden, "Akun ini belum terdaftar pada perusahaan mana pun. Silakan daftar terlebih dahulu."
+	}
+
+	if normType == "operator" {
+		if userProfile != nil && strings.ToLower(strings.TrimSpace(userProfile.Role)) != "admin" {
+			return nil, nil, nil, http.StatusForbidden, "Akses ditolak: akun ini terdaftar sebagai user, bukan admin/Operator. Silakan masuk lewat menu Pengguna."
+		}
+		if member.Role != models.RoleAdmin {
+			return nil, nil, nil, http.StatusForbidden, "Akses ditolak: hanya akun dengan role admin yang dapat masuk melalui menu Operator."
+		}
+		if member.Status != models.MemberStatusActive {
+			return nil, nil, nil, http.StatusForbidden, "Akses ditolak: akun Operator belum aktif atau telah dicabut."
+		}
+	} else {
+		if (userProfile != nil && strings.ToLower(strings.TrimSpace(userProfile.Role)) == "admin") || member.Role == models.RoleAdmin {
+			return nil, nil, nil, http.StatusForbidden, "Akun ini terdaftar sebagai Operator/Admin. Silakan masuk melalui menu Operator."
+		}
+		if member.Status == models.MemberStatusRevoked {
+			return nil, nil, nil, http.StatusForbidden, "Akses akun Anda telah dicabut oleh Operator/Admin."
+		}
+	}
+
+	company, _ := c.store.GetCompany(ctx, member.CompanyID)
+	return userProfile, member, company, http.StatusOK, ""
+}
+
+// RequestLoginOTP handles POST /api/v1/auth/otp/request.
+// Validates the caller's Firebase identity + RBAC, generates a 5-digit OTP, and immediately emails it via Resend.
+func (c *AuthController) RequestLoginOTP(w http.ResponseWriter, r *http.Request) {
+	id, ok := c.authenticateRaw(w, r)
+	if !ok {
+		return
+	}
+	if c.store == nil || c.otpSvc == nil {
+		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "OTP authentication service is not configured"})
+		return
+	}
+
+	var req loginOTPRequest
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+
+	userProfile, member, company, httpStatus, errMsg := c.validateLoginAccess(r.Context(), id.UID, req.AccessType)
+	if errMsg != "" {
+		models.WriteJSON(w, httpStatus, models.APIResponse{Success: false, Error: errMsg})
+		return
+	}
+
+	targetEmail := strings.ToLower(strings.TrimSpace(id.Email))
+	if targetEmail == "" {
+		targetEmail = strings.ToLower(strings.TrimSpace(member.Email))
+	}
+	if !c.checkOTPRateLimit(w, r, targetEmail) {
+		return
+	}
+	recipientName := member.DisplayName
+	if recipientName == "" && userProfile != nil {
+		recipientName = userProfile.DisplayName
+	}
+	companyName := ""
+	if company != nil {
+		companyName = company.Name
+	}
+
+	issued, err := c.otpSvc.IssueOTP(r.Context(), id.UID, targetEmail, recipientName, companyName, models.OTPPurposeLogin)
+	if err != nil {
+		var cooldownErr *services.OTPCooldownError
+		if errors.As(err, &cooldownErr) {
+			models.WriteJSON(w, http.StatusTooManyRequests, models.APIResponse{
+				Success: false,
+				Code:    "OTP_COOLDOWN",
+				Error:   cooldownErr.Error(),
+				Data: map[string]any{
+					"otp_required":        true,
+					"challenge_id":        cooldownErr.ChallengeID,
+					"email_masked":        cooldownErr.EmailMasked,
+					"expires_at":          cooldownErr.ExpiresAt,
+					"resend_available_in": cooldownErr.ResendAvailableIn,
+				},
+			})
+			return
+		}
+		statusCode := http.StatusInternalServerError
+		if errors.Is(err, services.ErrOTPEmailSendFailed) {
+			statusCode = http.StatusBadGateway
+		}
+		models.WriteJSON(w, statusCode, models.APIResponse{Success: false, Error: err.Error()})
+		return
+	}
+
+	models.WriteJSON(w, http.StatusOK, models.APIResponse{
+		Success: true,
+		Data: map[string]any{
+			"otp_required":        true,
+			"challenge_id":        issued.ChallengeID,
+			"email_masked":        issued.EmailMasked,
+			"expires_at":          issued.ExpiresAt,
+			"ttl_seconds":         issued.TTLSeconds,
+			"resend_available_in": issued.ResendAvailableIn,
+		},
+	})
+}
+
+// VerifyLoginOTP handles POST /api/v1/auth/otp/verify.
+// Verifies the 5-digit OTP, invalidates it after use, and returns the full session payload.
+func (c *AuthController) VerifyLoginOTP(w http.ResponseWriter, r *http.Request) {
+	id, ok := c.authenticateRaw(w, r)
+	if !ok {
+		return
+	}
+	if c.store == nil || c.otpSvc == nil {
+		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "OTP authentication service is not configured"})
+		return
+	}
+
+	var req verifyOTPRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "invalid JSON body"})
+		return
+	}
+
+	userProfile, member, company, httpStatus, errMsg := c.validateLoginAccess(r.Context(), id.UID, req.AccessType)
+	if errMsg != "" {
+		models.WriteJSON(w, httpStatus, models.APIResponse{Success: false, Error: errMsg})
+		return
+	}
+
+	targetEmail := strings.ToLower(strings.TrimSpace(id.Email))
+	if targetEmail == "" {
+		targetEmail = strings.ToLower(strings.TrimSpace(member.Email))
+	}
+
+	if _, err := c.otpSvc.VerifyOTP(r.Context(), req.ChallengeID, id.UID, targetEmail, models.OTPPurposeLogin, req.OTP); err != nil {
+		statusCode := http.StatusForbidden
+		if errors.Is(err, services.ErrOTPInvalid) {
+			statusCode = http.StatusUnauthorized
+		} else if errors.Is(err, services.ErrOTPMaxAttempts) {
+			statusCode = http.StatusTooManyRequests
+		}
+		models.WriteJSON(w, statusCode, models.APIResponse{Success: false, Error: err.Error()})
+		return
+	}
+
+	if c.auditLog != nil {
+		_ = c.auditLog.Record(r.Context(), repositories.AuditLogEntry{
+			CompanyID:  member.CompanyID,
+			ActorCode:  member.UserCode,
+			Action:     "auth.otp_verified",
+			EntityType: "company_member",
+			EntityID:   member.FirebaseUID,
+			Metadata: map[string]any{
+				"email": targetEmail,
+				"role":  member.Role,
+			},
+		})
+	}
+
+	normAccessType := strings.ToLower(strings.TrimSpace(req.AccessType))
+	if normAccessType == "" {
+		if member.Role == models.RoleAdmin {
+			normAccessType = "operator"
+		} else {
+			normAccessType = "pengguna"
+		}
+	}
+	c.setVerifiedSessionCookie(w, models.VerifiedSession{
+		FirebaseUID:   id.UID,
+		Email:         targetEmail,
+		CompanyID:     member.CompanyID,
+		AccessType:    normAccessType,
+		OTPVerifiedAt: time.Now().UTC(),
+		ExpiresAt:     time.Now().UTC().Add(defaultSessionTTL),
+	})
+
+	respStatus := http.StatusOK
+	if member.Status == models.MemberStatusPending {
+		respStatus = http.StatusAccepted
+	}
+	models.WriteJSON(w, respStatus, models.APIResponse{
+		Success: true,
+		Data: map[string]any{
+			"verified":     true,
+			"otp_verified": true,
+			"access_type":  normAccessType,
+			"company":      company,
+			"member":       member,
+			"user":         userProfile,
+		},
+	})
+}
+
+// GetOTPStatus handles GET /api/v1/auth/otp/status.
+// Read-only endpoint that lets the frontend restore remaining OTP cooldown & active challenge metadata
+// after a page refresh WITHOUT triggering a new Resend email.
+func (c *AuthController) GetOTPStatus(w http.ResponseWriter, r *http.Request) {
+	id, ok := c.authenticateRaw(w, r)
+	if !ok {
+		return
+	}
+	if c.otpSvc == nil {
+		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "OTP authentication service is not configured"})
+		return
+	}
+
+	targetEmail := strings.ToLower(strings.TrimSpace(id.Email))
+	if c.store != nil {
+		if member, err := c.store.GetMemberByUID(r.Context(), id.UID); err == nil && member != nil && targetEmail == "" {
+			targetEmail = strings.ToLower(strings.TrimSpace(member.Email))
+		}
+	}
+
+	status, err := c.otpSvc.GetActiveChallengeStatus(r.Context(), id.UID, targetEmail, models.OTPPurposeLogin)
+	if err != nil {
+		models.WriteJSON(w, http.StatusInternalServerError, models.APIResponse{Success: false, Error: err.Error()})
+		return
+	}
+	if status == nil {
+		models.WriteJSON(w, http.StatusOK, models.APIResponse{
+			Success: true,
+			Data: map[string]any{
+				"active":       false,
+				"email_masked": services.MaskEmail(targetEmail),
+			},
+		})
+		return
+	}
+	models.WriteJSON(w, http.StatusOK, models.APIResponse{
+		Success: true,
+		Data: map[string]any{
+			"active":              true,
+			"challenge_id":        status.ChallengeID,
+			"email_masked":        status.EmailMasked,
+			"expires_at":          status.ExpiresAt,
+			"ttl_seconds":         status.TTLSeconds,
+			"resend_available_in": status.ResendAvailableIn,
+		},
+	})
+}
+
+// Logout handles POST /api/v1/auth/logout.
+// Clears the HttpOnly OTP-verified session cookie.
+func (c *AuthController) Logout(w http.ResponseWriter, r *http.Request) {
+	c.clearVerifiedSessionCookie(w)
+	models.WriteJSON(w, http.StatusOK, models.APIResponse{
+		Success: true,
+		Data:    map[string]bool{"logged_out": true},
+	})
+}
+
+// GetMe handles GET /api/v1/auth/me.
+// Returns the authenticated user's profile, membership, and company (used by session rehydration & LobbyView).
+// Enforces OTP-verified HttpOnly session cookie so refreshing the page can NEVER bypass OTP verification.
+func (c *AuthController) GetMe(w http.ResponseWriter, r *http.Request) {
 	id, ok := c.authenticateRaw(w, r)
 	if !ok {
 		return
@@ -362,20 +665,17 @@ func (c *AuthController) VerifyOperator(w http.ResponseWriter, r *http.Request) 
 		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "onboarding store not configured"})
 		return
 	}
-	if c.codePepper == "" {
-		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "CODE_PEPPER is not configured"})
-		return
-	}
 
-	var req operatorVerifyRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "invalid JSON body"})
-		return
-	}
-	companyName := strings.TrimSpace(req.CompanyName)
-	accessCode := strings.TrimSpace(req.AccessCode)
-	if companyName == "" || accessCode == "" {
-		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "Nama perusahaan dan kode perusahaan wajib diisi."})
+	sess, err := c.readVerifiedSessionCookie(r)
+	if err != nil || sess == nil || sess.FirebaseUID != id.UID {
+		models.WriteJSON(w, http.StatusForbidden, models.APIResponse{
+			Success: false,
+			Code:    "OTP_REQUIRED",
+			Error:   "Verifikasi OTP email diperlukan sebelum mengakses sesi.",
+			Data: map[string]any{
+				"otp_verified": false,
+			},
+		})
 		return
 	}
 
@@ -384,67 +684,26 @@ func (c *AuthController) VerifyOperator(w http.ResponseWriter, r *http.Request) 
 		models.WriteJSON(w, http.StatusInternalServerError, models.APIResponse{Success: false, Error: err.Error()})
 		return
 	}
-	if userProfile != nil && strings.ToLower(strings.TrimSpace(userProfile.Role)) != "admin" {
-		models.WriteJSON(w, http.StatusForbidden, models.APIResponse{
-			Success: false,
-			Error:   "Akses ditolak: akun ini terdaftar sebagai user, bukan admin/Operator. Silakan masuk lewat menu Pengguna.",
-		})
-		return
-	}
-
 	member, err := c.store.GetMemberByUID(r.Context(), id.UID)
 	if err != nil || member == nil {
-		models.WriteJSON(w, http.StatusForbidden, models.APIResponse{
-			Success: false,
-			Error:   "Akses ditolak: akun ini belum terdaftar sebagai Operator perusahaan.",
-		})
+		models.WriteJSON(w, http.StatusNotFound, models.APIResponse{Success: false, Error: "Keanggotaan perusahaan tidak ditemukan."})
 		return
 	}
-	if member.Role != models.RoleAdmin {
-		models.WriteJSON(w, http.StatusForbidden, models.APIResponse{
-			Success: false,
-			Error:   "Akses ditolak: hanya akun dengan role admin yang dapat masuk melalui menu Operator.",
-		})
-		return
-	}
-	if member.Status != models.MemberStatusActive {
-		models.WriteJSON(w, http.StatusForbidden, models.APIResponse{
-			Success: false,
-			Error:   "Akses ditolak: akun Operator belum aktif atau telah dicabut.",
-		})
-		return
-	}
-
-	company, err := c.store.GetCompany(r.Context(), member.CompanyID)
-	if err != nil || company == nil {
-		models.WriteJSON(w, http.StatusNotFound, models.APIResponse{Success: false, Error: "Perusahaan tidak ditemukan."})
-		return
-	}
-	if !strings.EqualFold(strings.TrimSpace(company.Name), companyName) {
-		models.WriteJSON(w, http.StatusForbidden, models.APIResponse{Success: false, Error: "Nama perusahaan tidak sesuai dengan akun Operator ini."})
-		return
-	}
-	if company.CodeExpiresAt != nil && time.Now().UTC().After(*company.CodeExpiresAt) {
-		models.WriteJSON(w, http.StatusForbidden, models.APIResponse{Success: false, Error: "Kode perusahaan sudah kedaluwarsa."})
-		return
-	}
-	if !utils.VerifyCompanyCode(accessCode, c.codePepper, company.ActiveCodeHash) {
-		models.WriteJSON(w, http.StatusForbidden, models.APIResponse{Success: false, Error: "Kode perusahaan tidak valid."})
-		return
-	}
-
+	company, _ := c.store.GetCompany(r.Context(), member.CompanyID)
 	models.WriteJSON(w, http.StatusOK, models.APIResponse{
 		Success: true,
 		Data: map[string]any{
-			"company": company,
-			"member":  member,
-			"user":    userProfile,
+			"otp_verified": true,
+			"access_type":  sess.AccessType,
+			"company":      company,
+			"member":       member,
+			"user":         userProfile,
 		},
 	})
 }
 
 // Join handles POST /api/v1/members/join.
-// Supports joining with access_code alone (lookup by HMAC hash) or with company_id + access_code.
+// Allows new users to request joining a company by company_name (or company_id).
 // Writes users/{uid} with role="user" for new regular users and never downgrades existing active members.
 func (c *AuthController) Join(w http.ResponseWriter, r *http.Request) {
 	id, ok := c.authenticateRaw(w, r)
@@ -455,10 +714,6 @@ func (c *AuthController) Join(w http.ResponseWriter, r *http.Request) {
 		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "onboarding store not configured"})
 		return
 	}
-	if c.codePepper == "" {
-		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "CODE_PEPPER is not configured"})
-		return
-	}
 
 	var req joinRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -466,43 +721,12 @@ func (c *AuthController) Join(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	companyID := strings.TrimSpace(req.CompanyID)
+	companyName := strings.TrimSpace(req.CompanyName)
 	accessCode := strings.TrimSpace(req.AccessCode)
-	if accessCode == "" {
-		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "access_code is required"})
-		return
-	}
 
-	var (
-		company *models.CompanyProfile
-		err     error
-	)
-	if companyID != "" {
-		company, err = c.store.GetCompany(r.Context(), companyID)
-		if err != nil {
-			models.WriteJSON(w, http.StatusNotFound, models.APIResponse{Success: false, Error: "company not found"})
-			return
-		}
-	} else {
-		codeHash := utils.HashCompanyCode(accessCode, c.codePepper)
-		company, err = c.store.GetCompanyByCodeHash(r.Context(), codeHash)
-		if err != nil || company == nil {
-			models.WriteJSON(w, http.StatusForbidden, models.APIResponse{Success: false, Error: "Kode perusahaan tidak valid atau tidak ditemukan."})
-			return
-		}
-	}
-
-	if company.CodeExpiresAt != nil && time.Now().UTC().After(*company.CodeExpiresAt) {
-		models.WriteJSON(w, http.StatusForbidden, models.APIResponse{Success: false, Error: "Kode perusahaan sudah kedaluwarsa."})
-		return
-	}
-	if !utils.VerifyCompanyCode(accessCode, c.codePepper, company.ActiveCodeHash) {
-		models.WriteJSON(w, http.StatusForbidden, models.APIResponse{Success: false, Error: "Kode perusahaan tidak valid."})
-		return
-	}
-
-	// If this user already has a membership record, preserve it and enforce RBAC.
+	// If this user already has a membership record, preserve it and enforce RBAC without requiring company code.
 	if existingMember, mErr := c.store.GetMemberByUID(r.Context(), id.UID); mErr == nil && existingMember != nil {
-		if existingMember.CompanyID != company.ID {
+		if companyID != "" && existingMember.CompanyID != companyID {
 			models.WriteJSON(w, http.StatusForbidden, models.APIResponse{
 				Success: false,
 				Error:   "Akun ini sudah terdaftar pada perusahaan lain.",
@@ -523,7 +747,6 @@ func (c *AuthController) Join(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		userProfile, _ := c.store.GetUserByUID(r.Context(), id.UID)
 		httpStatus := http.StatusAccepted
 		if existingMember.Status == models.MemberStatusActive {
 			httpStatus = http.StatusOK
@@ -532,7 +755,35 @@ func (c *AuthController) Join(w http.ResponseWriter, r *http.Request) {
 			Success: true,
 			Data:    existingMember,
 		})
-		_ = userProfile
+		return
+	}
+
+	var (
+		company *models.CompanyProfile
+		err     error
+	)
+	switch {
+	case companyID != "":
+		company, err = c.store.GetCompany(r.Context(), companyID)
+		if err != nil || company == nil {
+			models.WriteJSON(w, http.StatusNotFound, models.APIResponse{Success: false, Error: "Perusahaan tidak ditemukan."})
+			return
+		}
+	case companyName != "":
+		company, err = c.store.GetCompanyByName(r.Context(), companyName)
+		if err != nil || company == nil {
+			models.WriteJSON(w, http.StatusNotFound, models.APIResponse{Success: false, Error: "Perusahaan dengan nama tersebut tidak ditemukan."})
+			return
+		}
+	case accessCode != "" && c.codePepper != "":
+		codeHash := utils.HashCompanyCode(accessCode, c.codePepper)
+		company, err = c.store.GetCompanyByCodeHash(r.Context(), codeHash)
+		if err != nil || company == nil {
+			models.WriteJSON(w, http.StatusNotFound, models.APIResponse{Success: false, Error: "Perusahaan tidak ditemukan."})
+			return
+		}
+	default:
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "Nama perusahaan tujuan wajib diisi."})
 		return
 	}
 
@@ -622,58 +873,94 @@ func (c *AuthController) Join(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// VerifyForgotPassword handles POST /api/v1/auth/forgot-password/verify.
-// Confirms that the provided company_name and active access_code match before allowing password update.
-func (c *AuthController) VerifyForgotPassword(w http.ResponseWriter, r *http.Request) {
-	if c.store == nil {
-		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "onboarding store not configured"})
-		return
-	}
-	if c.codePepper == "" {
-		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "CODE_PEPPER is not configured"})
+// RequestForgotPasswordOTP handles POST /api/v1/auth/forgot-password/otp/request.
+// Sends a 5-digit OTP to the registered user's email via Resend without leaking the OTP.
+func (c *AuthController) RequestForgotPasswordOTP(w http.ResponseWriter, r *http.Request) {
+	if c.store == nil || c.otpSvc == nil {
+		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "OTP service is not configured"})
 		return
 	}
 
-	var req forgotPasswordVerifyRequest
+	var req forgotPasswordOTPRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "invalid JSON body"})
 		return
 	}
 
-	company, httpStatus, errMsg := c.validateCompanyForReset(r.Context(), req.CompanyName, req.AccessCode)
-	if company == nil {
-		models.WriteJSON(w, httpStatus, models.APIResponse{Success: false, Error: errMsg})
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	if !utils.IsValidEmail(email) {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "Masukkan alamat email yang valid."})
+		return
+	}
+	if !c.checkOTPRateLimit(w, r, email) {
 		return
 	}
 
-	expiresAt := time.Now().UTC().Add(passwordResetTokenTTL)
-	resetToken, err := signPasswordResetToken(company.ID, company.CodeCycleID, c.codePepper, expiresAt)
+	userProfile, err := c.store.GetUserByEmail(r.Context(), email)
 	if err != nil {
-		models.WriteJSON(w, http.StatusInternalServerError, models.APIResponse{Success: false, Error: "gagal membuat token verifikasi reset password"})
+		models.WriteJSON(w, http.StatusInternalServerError, models.APIResponse{Success: false, Error: err.Error()})
+		return
+	}
+	if userProfile == nil {
+		models.WriteJSON(w, http.StatusNotFound, models.APIResponse{Success: false, Error: "Akun dengan email tersebut tidak ditemukan."})
+		return
+	}
+
+	var companyName string
+	if member, mErr := c.store.GetMemberByUID(r.Context(), userProfile.UID); mErr == nil && member != nil {
+		if member.Status == models.MemberStatusRevoked {
+			models.WriteJSON(w, http.StatusForbidden, models.APIResponse{Success: false, Error: "Akses akun Anda telah dicabut dan tidak dapat memperbarui password."})
+			return
+		}
+		if comp, cErr := c.store.GetCompany(r.Context(), member.CompanyID); cErr == nil && comp != nil {
+			companyName = comp.Name
+		}
+	}
+
+	issued, err := c.otpSvc.IssueOTP(r.Context(), userProfile.UID, userProfile.Email, userProfile.DisplayName, companyName, models.OTPPurposePasswordReset)
+	if err != nil {
+		var cooldownErr *services.OTPCooldownError
+		if errors.As(err, &cooldownErr) {
+			models.WriteJSON(w, http.StatusTooManyRequests, models.APIResponse{
+				Success: false,
+				Code:    "OTP_COOLDOWN",
+				Error:   cooldownErr.Error(),
+				Data: map[string]any{
+					"otp_required":        true,
+					"challenge_id":        cooldownErr.ChallengeID,
+					"email_masked":        cooldownErr.EmailMasked,
+					"expires_at":          cooldownErr.ExpiresAt,
+					"resend_available_in": cooldownErr.ResendAvailableIn,
+				},
+			})
+			return
+		}
+		statusCode := http.StatusInternalServerError
+		if errors.Is(err, services.ErrOTPEmailSendFailed) {
+			statusCode = http.StatusBadGateway
+		}
+		models.WriteJSON(w, statusCode, models.APIResponse{Success: false, Error: err.Error()})
 		return
 	}
 
 	models.WriteJSON(w, http.StatusOK, models.APIResponse{
 		Success: true,
 		Data: map[string]any{
-			"valid":        true,
-			"company_id":   company.ID,
-			"company_name": company.Name,
-			"reset_token":  resetToken,
-			"expires_at":   expiresAt,
+			"otp_required":        true,
+			"challenge_id":        issued.ChallengeID,
+			"email_masked":        issued.EmailMasked,
+			"expires_at":          issued.ExpiresAt,
+			"ttl_seconds":         issued.TTLSeconds,
+			"resend_available_in": issued.ResendAvailableIn,
 		},
 	})
 }
 
 // ResetPassword handles POST /api/v1/auth/forgot-password/reset.
-// Re-verifies the company name, active code, and signed reset token before updating the member's Firebase password.
+// Verifies the 5-digit email OTP before updating the user's Firebase password.
 func (c *AuthController) ResetPassword(w http.ResponseWriter, r *http.Request) {
-	if c.store == nil {
-		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "onboarding store not configured"})
-		return
-	}
-	if c.codePepper == "" {
-		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "CODE_PEPPER is not configured"})
+	if c.store == nil || c.otpSvc == nil {
+		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "OTP service is not configured"})
 		return
 	}
 	if c.passwordUpdater == nil {
@@ -687,30 +974,8 @@ func (c *AuthController) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resetToken := strings.TrimSpace(req.ResetToken)
-	if resetToken == "" {
-		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "Token verifikasi perusahaan wajib diisi."})
-		return
-	}
-
-	company, httpStatus, errMsg := c.validateCompanyForReset(r.Context(), req.CompanyName, req.AccessCode)
-	if company == nil {
-		models.WriteJSON(w, httpStatus, models.APIResponse{Success: false, Error: errMsg})
-		return
-	}
-
-	claims, err := verifyPasswordResetToken(resetToken, c.codePepper)
-	if err != nil {
-		models.WriteJSON(w, http.StatusForbidden, models.APIResponse{Success: false, Error: "Token verifikasi tidak valid atau sudah kedaluwarsa. Silakan verifikasi ulang perusahaan."})
-		return
-	}
-	if claims.CompanyID != company.ID || claims.CycleID != company.CodeCycleID {
-		models.WriteJSON(w, http.StatusForbidden, models.APIResponse{Success: false, Error: "Token verifikasi tidak sesuai dengan kode perusahaan aktif saat ini."})
-		return
-	}
-
 	email := strings.ToLower(strings.TrimSpace(req.Email))
-	if email == "" || !strings.Contains(email, "@") || !strings.Contains(email, ".") {
+	if !utils.IsValidEmail(email) {
 		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "Masukkan alamat email yang valid."})
 		return
 	}
@@ -719,32 +984,49 @@ func (c *AuthController) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	member, err := c.store.GetMemberByCompanyEmail(r.Context(), company.ID, email)
-	if err != nil || member == nil {
-		models.WriteJSON(w, http.StatusNotFound, models.APIResponse{Success: false, Error: "Akun dengan email tersebut tidak terdaftar di perusahaan ini."})
+	userProfile, err := c.store.GetUserByEmail(r.Context(), email)
+	if err != nil {
+		models.WriteJSON(w, http.StatusInternalServerError, models.APIResponse{Success: false, Error: err.Error()})
 		return
 	}
-	if member.Status == models.MemberStatusRevoked {
+	if userProfile == nil {
+		models.WriteJSON(w, http.StatusNotFound, models.APIResponse{Success: false, Error: "Akun dengan email tersebut tidak ditemukan."})
+		return
+	}
+
+	member, _ := c.store.GetMemberByUID(r.Context(), userProfile.UID)
+	if member != nil && member.Status == models.MemberStatusRevoked {
 		models.WriteJSON(w, http.StatusForbidden, models.APIResponse{Success: false, Error: "Akses akun Anda telah dicabut dan tidak dapat memperbarui password."})
 		return
 	}
 
-	if err := c.passwordUpdater.UpdatePassword(r.Context(), member.FirebaseUID, req.NewPassword); err != nil {
+	if _, err := c.otpSvc.VerifyOTP(r.Context(), req.ChallengeID, userProfile.UID, userProfile.Email, models.OTPPurposePasswordReset, req.OTP); err != nil {
+		statusCode := http.StatusForbidden
+		if errors.Is(err, services.ErrOTPInvalid) {
+			statusCode = http.StatusUnauthorized
+		} else if errors.Is(err, services.ErrOTPMaxAttempts) {
+			statusCode = http.StatusTooManyRequests
+		}
+		models.WriteJSON(w, statusCode, models.APIResponse{Success: false, Error: err.Error()})
+		return
+	}
+
+	if err := c.passwordUpdater.UpdatePassword(r.Context(), userProfile.UID, req.NewPassword); err != nil {
 		models.WriteJSON(w, http.StatusInternalServerError, models.APIResponse{Success: false, Error: "Gagal memperbarui password. Silakan coba lagi."})
 		return
 	}
 	if c.cache != nil {
-		c.cache.Invalidate(member.FirebaseUID)
+		c.cache.Invalidate(userProfile.UID)
 	}
-	if c.auditLog != nil {
+	if c.auditLog != nil && member != nil {
 		_ = c.auditLog.Record(r.Context(), repositories.AuditLogEntry{
-			CompanyID:  company.ID,
+			CompanyID:  member.CompanyID,
 			ActorCode:  member.UserCode,
 			Action:     "auth.password_reset",
 			EntityType: "company_member",
-			EntityID:   member.FirebaseUID,
+			EntityID:   userProfile.UID,
 			Metadata: map[string]any{
-				"email": member.Email,
+				"email": userProfile.Email,
 				"role":  member.Role,
 			},
 		})
@@ -753,82 +1035,10 @@ func (c *AuthController) ResetPassword(w http.ResponseWriter, r *http.Request) {
 	models.WriteJSON(w, http.StatusOK, models.APIResponse{
 		Success: true,
 		Data: map[string]any{
-			"email":        member.Email,
-			"company_name": company.Name,
-			"updated":      true,
+			"email":   userProfile.Email,
+			"updated": true,
 		},
 	})
-}
-
-func (c *AuthController) validateCompanyForReset(ctx context.Context, rawName, rawCode string) (*models.CompanyProfile, int, string) {
-	companyName := strings.TrimSpace(rawName)
-	accessCode := strings.TrimSpace(rawCode)
-	if companyName == "" || accessCode == "" {
-		return nil, http.StatusBadRequest, "Nama perusahaan dan kode perusahaan wajib diisi."
-	}
-
-	codeHash := utils.HashCompanyCode(accessCode, c.codePepper)
-	company, err := c.store.GetCompanyByCodeHash(ctx, codeHash)
-	if err != nil || company == nil {
-		return nil, http.StatusForbidden, "Nama perusahaan atau kode perusahaan tidak valid."
-	}
-	if company.CodeExpiresAt != nil && time.Now().UTC().After(*company.CodeExpiresAt) {
-		return nil, http.StatusForbidden, "Kode perusahaan sudah kedaluwarsa."
-	}
-	if !utils.VerifyCompanyCode(accessCode, c.codePepper, company.ActiveCodeHash) {
-		return nil, http.StatusForbidden, "Nama perusahaan atau kode perusahaan tidak valid."
-	}
-	if !strings.EqualFold(strings.TrimSpace(company.Name), companyName) {
-		return nil, http.StatusForbidden, "Nama perusahaan atau kode perusahaan tidak valid."
-	}
-	return company, http.StatusOK, ""
-}
-
-func signPasswordResetToken(companyID, cycleID, pepper string, expiresAt time.Time) (string, error) {
-	nonceBytes := make([]byte, 8)
-	if _, err := rand.Read(nonceBytes); err != nil {
-		return "", err
-	}
-	claims := passwordResetClaims{
-		CompanyID: companyID,
-		CycleID:   cycleID,
-		ExpiresAt: expiresAt.Unix(),
-		Nonce:     hex.EncodeToString(nonceBytes),
-	}
-	payloadBytes, err := json.Marshal(claims)
-	if err != nil {
-		return "", err
-	}
-	encodedPayload := base64.RawURLEncoding.EncodeToString(payloadBytes)
-	mac := hmac.New(sha256.New, []byte(pepper+":password-reset"))
-	mac.Write([]byte(encodedPayload))
-	sig := hex.EncodeToString(mac.Sum(nil))
-	return encodedPayload + "." + sig, nil
-}
-
-func verifyPasswordResetToken(token, pepper string) (*passwordResetClaims, error) {
-	parts := strings.Split(token, ".")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return nil, fmt.Errorf("malformed token")
-	}
-	mac := hmac.New(sha256.New, []byte(pepper+":password-reset"))
-	mac.Write([]byte(parts[0]))
-	expectedSig := hex.EncodeToString(mac.Sum(nil))
-	if !hmac.Equal([]byte(strings.ToLower(parts[1])), []byte(expectedSig)) {
-		return nil, fmt.Errorf("invalid signature")
-	}
-	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
-	if err != nil {
-		return nil, fmt.Errorf("invalid payload encoding")
-	}
-	var claims passwordResetClaims
-	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
-		return nil, fmt.Errorf("invalid payload json")
-	}
-	if time.Now().UTC().Unix() > claims.ExpiresAt {
-		return nil, fmt.Errorf("token expired")
-	}
-	return &claims, nil
 }
 
 func validateNewPassword(password string) error {
@@ -881,10 +1091,116 @@ func (c *AuthController) authenticateRaw(w http.ResponseWriter, r *http.Request)
 	return id, true
 }
 
-func randomAccessCode() (string, error) {
-	b := make([]byte, 4)
-	if _, err := rand.Read(b); err != nil {
+func (c *AuthController) checkOTPRateLimit(w http.ResponseWriter, r *http.Request, email string) bool {
+	if c.ipRateLimiter != nil {
+		if ip := middleware.ExtractClientIP(r); ip != "" {
+			if ok, retry := c.ipRateLimiter.Allow("ip:" + ip); !ok {
+				models.WriteJSON(w, http.StatusTooManyRequests, models.APIResponse{
+					Success: false,
+					Code:    "RATE_LIMITED",
+					Error:   fmt.Sprintf("Terlalu banyak permintaan OTP dari jaringan ini. Coba lagi dalam %d detik.", retry),
+					Data:    map[string]any{"retry_after": retry},
+				})
+				return false
+			}
+		}
+	}
+	if c.mailRateLimiter != nil && email != "" {
+		if ok, retry := c.mailRateLimiter.Allow("email:" + strings.ToLower(strings.TrimSpace(email))); !ok {
+			models.WriteJSON(w, http.StatusTooManyRequests, models.APIResponse{
+				Success: false,
+				Code:    "RATE_LIMITED",
+				Error:   fmt.Sprintf("Terlalu banyak permintaan OTP untuk email ini. Coba lagi dalam %d detik.", retry),
+				Data:    map[string]any{"retry_after": retry},
+			})
+			return false
+		}
+	}
+	return true
+}
+
+func (c *AuthController) signSessionPayload(sess models.VerifiedSession) (string, error) {
+	raw, err := json.Marshal(sess)
+	if err != nil {
 		return "", err
 	}
-	return "ARUNA-" + strings.ToUpper(hex.EncodeToString(b)), nil
+	payloadB64 := base64.RawURLEncoding.EncodeToString(raw)
+	mac := hmac.New(sha256.New, []byte(c.sessionSecret))
+	mac.Write([]byte(payloadB64))
+	sigB64 := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return payloadB64 + "." + sigB64, nil
+}
+
+func (c *AuthController) verifySessionToken(token string) (*models.VerifiedSession, error) {
+	parts := strings.SplitN(strings.TrimSpace(token), ".", 2)
+	if len(parts) != 2 {
+		return nil, fmt.Errorf("malformed session token")
+	}
+	payloadB64, sigB64 := parts[0], parts[1]
+	mac := hmac.New(sha256.New, []byte(c.sessionSecret))
+	mac.Write([]byte(payloadB64))
+	expectedSig := mac.Sum(nil)
+	gotSig, err := base64.RawURLEncoding.DecodeString(sigB64)
+	if err != nil || !hmac.Equal(expectedSig, gotSig) {
+		return nil, fmt.Errorf("invalid session signature")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(payloadB64)
+	if err != nil {
+		return nil, fmt.Errorf("invalid session encoding")
+	}
+	var sess models.VerifiedSession
+	if err := json.Unmarshal(raw, &sess); err != nil {
+		return nil, fmt.Errorf("invalid session payload")
+	}
+	if sess.FirebaseUID == "" || time.Now().UTC().After(sess.ExpiresAt) {
+		return nil, fmt.Errorf("session expired")
+	}
+	return &sess, nil
+}
+
+func (c *AuthController) sessionCookiePolicy() (http.SameSite, bool) {
+	if c.isProduction {
+		return http.SameSiteNoneMode, true
+	}
+	return http.SameSiteLaxMode, false
+}
+
+func (c *AuthController) setVerifiedSessionCookie(w http.ResponseWriter, sess models.VerifiedSession) {
+	token, err := c.signSessionPayload(sess)
+	if err != nil {
+		return
+	}
+	sameSite, secure := c.sessionCookiePolicy()
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    token,
+		Path:     "/",
+		Expires:  sess.ExpiresAt,
+		MaxAge:   int(defaultSessionTTL.Seconds()),
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: sameSite,
+	})
+}
+
+func (c *AuthController) clearVerifiedSessionCookie(w http.ResponseWriter) {
+	sameSite, secure := c.sessionCookiePolicy()
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    "",
+		Path:     "/",
+		Expires:  time.Unix(0, 0).UTC(),
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: sameSite,
+	})
+}
+
+func (c *AuthController) readVerifiedSessionCookie(r *http.Request) (*models.VerifiedSession, error) {
+	cookie, err := r.Cookie(sessionCookieName)
+	if err != nil || cookie == nil || strings.TrimSpace(cookie.Value) == "" {
+		return nil, fmt.Errorf("missing session cookie")
+	}
+	return c.verifySessionToken(cookie.Value)
 }
