@@ -122,8 +122,8 @@ func (c *EnterpriseController) reviewRBACRequest(w http.ResponseWriter, r *http.
 			status = http.StatusNotFound
 		case errors.Is(err, services.ErrSelfApprovalForbidden):
 			log.Printf(
-				"RBAC review forbidden (SoD): request_id=%s company_id=%s approve=%t approver_uid=%s approver_email=%s",
-				r.PathValue("id"), ac.CompanyID, approve, ac.FirebaseUID, strings.ToLower(strings.TrimSpace(ac.Email)),
+				"RBAC review forbidden (SoD): request_id=%s company_id=%s approve=%t has_approver_uid=%t has_approver_email=%t",
+				r.PathValue("id"), ac.CompanyID, approve, strings.TrimSpace(ac.FirebaseUID) != "", strings.TrimSpace(ac.Email) != "",
 			)
 			status = http.StatusForbidden
 		case errors.Is(err, services.ErrRequestExpired):

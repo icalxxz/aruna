@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"firebase.google.com/go/v4/auth"
 
@@ -76,10 +77,10 @@ func (v *FirebaseTokenVerifier) VerifyAndResolve(ctx context.Context, idToken st
 		return nil, err
 	}
 
-	email := member.Email
+	email := strings.ToLower(strings.TrimSpace(member.Email))
 	if email == "" {
 		if claimEmail, ok := decoded.Claims["email"].(string); ok {
-			email = claimEmail
+			email = strings.ToLower(strings.TrimSpace(claimEmail))
 		}
 	}
 

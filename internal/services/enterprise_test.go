@@ -279,6 +279,94 @@ func TestRBACSoDEmailNormalizationAndUIDChecks(t *testing.T) {
 	}
 }
 
+func TestRBACSoDLegacyEmptyFields(t *testing.T) {
+	ctx := context.Background()
+	svc := services.NewEnterpriseService(nil, nil, nil)
+
+	// Legacy record 1: requester/target have no emails stored (only UIDs).
+	requesterNoEmail := models.AuthContext{
+		FirebaseUID: "uid-legacy-req",
+		Email:       "",
+		CompanyID:   "comp-1",
+		Role:        models.RoleSupervisor,
+		Division:    models.DivisionARBilling,
+		RoleScope:   models.RoleScopeDivisionAdmin,
+		Status:      models.MemberStatusActive,
+	}
+	reqNoEmail, err := svc.SubmitRoleChangeRequest(ctx, requesterNoEmail, models.RoleChangeRequest{
+		Division:       models.DivisionARBilling,
+		TargetUID:      "uid-legacy-target",
+		TargetEmail:    "",
+		NewRoleScope:   models.RoleScopeChecker,
+		NewPermissions: []string{"ar_billing:view", "ar_billing:approve"},
+	})
+	if err != nil {
+		t.Fatalf("submit legacy request failed: %v", err)
+	}
+
+	// Empty email on BOTH requester and approver must NOT trigger a false positive when UIDs differ.
+	otherApproverNoEmail := models.AuthContext{
+		FirebaseUID: "uid-other-admin",
+		Email:       "",
+		CompanyID:   "comp-1",
+		Role:        models.RoleAdmin,
+		RoleScope:   models.RoleScopeOwner,
+		Status:      models.MemberStatusActive,
+	}
+	updated, ver, err := svc.ReviewRoleChangeRequest(ctx, otherApproverNoEmail, reqNoEmail.ID, true, "ok")
+	if err != nil {
+		t.Fatalf("expected legacy approve with distinct UIDs and empty emails to succeed, got %v", err)
+	}
+	if updated.Status != models.RoleReqApproved || ver != 1 {
+		t.Fatalf("unexpected legacy approved result: status=%s ver=%d", updated.Status, ver)
+	}
+
+	// Legacy record 2: TargetUID is empty, only TargetEmail is set.
+	reqEmptyTargetUID, err := svc.SubmitRoleChangeRequest(ctx, requesterNoEmail, models.RoleChangeRequest{
+		Division:       models.DivisionARBilling,
+		TargetUID:      "",
+		TargetEmail:    "  Legacy.Target@Aruna.org ",
+		NewRoleScope:   models.RoleScopeChecker,
+		NewPermissions: []string{"ar_billing:view", "ar_billing:approve"},
+	})
+	if err != nil {
+		t.Fatalf("submit legacy empty target UID request failed: %v", err)
+	}
+
+	// Same normalized email as target -> still blocked even with empty TargetUID.
+	sameTargetEmail := models.AuthContext{
+		FirebaseUID: "uid-alt-admin",
+		Email:       "legacy.target@aruna.org",
+		CompanyID:   "comp-1",
+		Role:        models.RoleAdmin,
+		RoleScope:   models.RoleScopeOwner,
+		Status:      models.MemberStatusActive,
+	}
+	if _, _, err := svc.ReviewRoleChangeRequest(ctx, sameTargetEmail, reqEmptyTargetUID.ID, true, "self target"); !errors.Is(err, services.ErrSelfApprovalForbidden) {
+		t.Fatalf("expected ErrSelfApprovalForbidden for legacy empty TargetUID matching TargetEmail, got %v", err)
+	}
+
+	// Different approver succeeds and does not bump member_version for an empty TargetUID key.
+	validApprover := models.AuthContext{
+		FirebaseUID: "uid-owner-legacy",
+		Email:       "owner-legacy@aruna.org",
+		CompanyID:   "comp-1",
+		Role:        models.RoleAdmin,
+		RoleScope:   models.RoleScopeOwner,
+		Status:      models.MemberStatusActive,
+	}
+	updated2, ver2, err := svc.ReviewRoleChangeRequest(ctx, validApprover, reqEmptyTargetUID.ID, true, "ok legacy")
+	if err != nil {
+		t.Fatalf("expected legacy empty TargetUID approve to succeed for distinct approver, got %v", err)
+	}
+	if updated2.Status != models.RoleReqApproved || ver2 != 0 {
+		t.Fatalf("expected APPROVED with member_version=0 for empty TargetUID, got status=%s ver=%d", updated2.Status, ver2)
+	}
+	if got := svc.GetMemberVersion("comp-1", ""); got != 0 {
+		t.Fatalf("expected empty TargetUID member_version to remain 0, got %d", got)
+	}
+}
+
 type staticVerifier struct {
 	ac *models.AuthContext
 }

@@ -282,9 +282,10 @@ func (s *EnterpriseService) ReviewRoleChangeRequest(ctx context.Context, actor m
 
 	if sameRequesterID || sameRequesterEmail || sameTargetID || sameTargetEmail {
 		log.Printf(
-			"SoD self-approval blocked: request_id=%s company_id=%s approver_uid=%s approver_email=%s requester_uid=%s requester_email=%s target_uid=%s target_email=%s reason=same_id:%t/%t,same_email:%t/%t",
-			r.ID, r.CompanyID, actorUID, actorEmail, requesterUID, requesterEmail, targetUID, targetEmail,
-			sameRequesterID, sameTargetID, sameRequesterEmail, sameTargetEmail,
+			"SoD self-approval blocked: request_id=%s company_id=%s approve=%t same_requester_id=%t same_requester_email=%t same_target_id=%t same_target_email=%t has_requester_email=%t has_target_email=%t",
+			r.ID, r.CompanyID, approve,
+			sameRequesterID, sameRequesterEmail, sameTargetID, sameTargetEmail,
+			requesterEmail != "", targetEmail != "",
 		)
 		s.mu.Unlock()
 		return nil, 0, ErrSelfApprovalForbidden
@@ -303,17 +304,19 @@ func (s *EnterpriseService) ReviewRoleChangeRequest(ctx context.Context, actor m
 	newVersion := 0
 	if approve {
 		r.Status = models.RoleReqApproved
-		vKey := s.key2(r.CompanyID, r.TargetUID)
-		s.memberVersions[vKey]++
-		newVersion = s.memberVersions[vKey]
+		if targetUID != "" {
+			vKey := s.key2(r.CompanyID, targetUID)
+			s.memberVersions[vKey]++
+			newVersion = s.memberVersions[vKey]
+		}
 	} else {
 		r.Status = models.RoleReqRejected
 	}
 	cp := *r
 	s.mu.Unlock()
 
-	if approve && s.memberCache != nil {
-		s.memberCache.Invalidate(r.TargetUID)
+	if approve && s.memberCache != nil && targetUID != "" {
+		s.memberCache.Invalidate(targetUID)
 	}
 	if s.auditLogger != nil {
 		_ = s.auditLogger.Record(ctx, repositories.AuditLogEntry{
