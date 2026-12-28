@@ -350,6 +350,7 @@ func NewRouter(deps Dependencies) http.Handler {
 
 	// Enterprise Expansion v2.0 (Operating Mode, Delegated RBAC Queue, Checklists, AI Tracer & Executive Dashboard)
 	if deps.EnterpriseController != nil {
+		mux.Handle("GET /api/v1/companies/{id}/mode", withRoles(deps.EnterpriseController.GetMode, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff, models.RoleExecutive))
 		mux.Handle("PATCH /api/v1/companies/{id}/mode", adminOnly(deps.EnterpriseController.SwitchMode))
 
 		mux.Handle("POST /api/v1/rbac/requests", withRoles(deps.EnterpriseController.SubmitRBACRequest, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))

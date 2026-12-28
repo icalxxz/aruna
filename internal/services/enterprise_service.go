@@ -25,6 +25,12 @@ var (
 	ErrPeriodNotLocked           = errors.New("executive dashboard only serves LOCKED snapshots")
 )
 
+// CompanyModeStore optionally persists company operating_mode in PostgreSQL.
+type CompanyModeStore interface {
+	LoadOperatingMode(ctx context.Context, companyID string) (models.OperatingMode, bool, error)
+	SaveOperatingMode(ctx context.Context, companyID string, mode models.OperatingMode) error
+}
+
 // AuditLogger records append-only events into audit_logs.
 type AuditLogger interface {
 	Record(ctx context.Context, entry repositories.AuditLogEntry) error
@@ -38,6 +44,7 @@ type EnterpriseService struct {
 	emailService *EmailService
 	memberCache  *middleware.MemberCache
 	auditLogger  AuditLogger
+	modeStore    CompanyModeStore
 	nowFn        func() time.Time
 
 	companyModes     map[string]models.OperatingMode
@@ -84,11 +91,31 @@ func newUUID() string {
 	return id
 }
 
+// SetModeStore attaches an optional PostgreSQL-backed operating_mode store.
+func (s *EnterpriseService) SetModeStore(ms CompanyModeStore) {
+	s.modeStore = ms
+}
+
 // GetOperatingMode returns the tenant's current operating_mode (defaults to lean).
 func (s *EnterpriseService) GetOperatingMode(companyID string) models.OperatingMode {
+	return s.GetOperatingModeContext(context.Background(), companyID)
+}
+
+// GetOperatingModeContext checks PostgreSQL modeStore (when wired) so all sessions
+// and instances immediately reflect the latest committed operating_mode.
+func (s *EnterpriseService) GetOperatingModeContext(ctx context.Context, companyID string) models.OperatingMode {
+	if s.modeStore != nil && ctx != nil {
+		if dbMode, ok, err := s.modeStore.LoadOperatingMode(ctx, companyID); err == nil && ok && models.IsValidOperatingMode(dbMode) {
+			s.mu.Lock()
+			s.companyModes[companyID] = dbMode
+			s.companyDivisions[companyID] = models.ActiveDivisionsForMode(dbMode)
+			s.mu.Unlock()
+			return dbMode
+		}
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if mode, ok := s.companyModes[companyID]; ok {
+	if mode, ok := s.companyModes[companyID]; ok && models.IsValidOperatingMode(mode) {
 		return mode
 	}
 	return models.ModeLean
@@ -159,6 +186,12 @@ func (s *EnterpriseService) SwitchOperatingMode(ctx context.Context, actor model
 		}
 	}
 	s.mu.Unlock()
+
+	if s.modeStore != nil {
+		if err := s.modeStore.SaveOperatingMode(ctx, companyID, newMode); err != nil {
+			log.Printf("warning: failed to persist operating_mode=%s for company=%s: %v", newMode, companyID, err)
+		}
+	}
 
 	if s.auditLogger != nil {
 		_ = s.auditLogger.Record(ctx, repositories.AuditLogEntry{

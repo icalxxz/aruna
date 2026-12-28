@@ -23,6 +23,30 @@ func NewEnterpriseController(svc *services.EnterpriseService) *EnterpriseControl
 	return &EnterpriseController{svc: svc}
 }
 
+// GetMode handles GET /api/v1/companies/{id}/mode (all active company members).
+func (c *EnterpriseController) GetMode(w http.ResponseWriter, r *http.Request) {
+	ac, ok := middleware.GetAuthContext(r.Context())
+	if !ok {
+		models.WriteJSON(w, http.StatusUnauthorized, models.APIResponse{Success: false, Error: "unauthorized"})
+		return
+	}
+	companyID := strings.TrimSpace(r.PathValue("id"))
+	if companyID == "" || companyID != ac.CompanyID {
+		models.WriteJSON(w, http.StatusForbidden, models.APIResponse{Success: false, Error: "company scope mismatch"})
+		return
+	}
+	mode := c.svc.GetOperatingModeContext(r.Context(), companyID)
+	divs := c.svc.GetActiveDivisions(companyID)
+	models.WriteJSON(w, http.StatusOK, models.APIResponse{
+		Success: true,
+		Data: map[string]any{
+			"company_id":       companyID,
+			"operating_mode":   mode,
+			"active_divisions": divs,
+		},
+	})
+}
+
 // SwitchMode handles PATCH /api/v1/companies/{id}/mode (owner/admin only).
 func (c *EnterpriseController) SwitchMode(w http.ResponseWriter, r *http.Request) {
 	ac, ok := middleware.GetAuthContext(r.Context())

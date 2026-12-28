@@ -182,6 +182,9 @@ func main() {
 		entAuditLogger = repositories.NewPostgresAuditLogRepo(dbPool)
 	}
 	enterpriseSvc := services.NewEnterpriseService(emailService, memberCache, entAuditLogger)
+	if dbPool != nil {
+		enterpriseSvc.SetModeStore(repositories.NewPostgresCompanyModeRepo(dbPool))
+	}
 	enterpriseCtrl := controllers.NewEnterpriseController(enterpriseSvc)
 	if dbPool != nil {
 		companyRepo := repositories.NewPostgresCompanyRepo(dbPool)
