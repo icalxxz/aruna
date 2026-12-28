@@ -128,6 +128,7 @@ func main() {
 	var subledgerDocStore controllers.SubledgerDocStore
 	var subledgerTreasuryStore controllers.SubledgerTreasuryStore
 	var subledgerAssetStore controllers.SubledgerAssetStore
+	var subledgerWorkflowStore controllers.SubledgerWorkflowStore
 	if dbPool != nil {
 		pgJournalRepo := repositories.NewPostgresJournalRepo(dbPool)
 		journalRepo = pgJournalRepo
@@ -144,6 +145,7 @@ func main() {
 		subledgerDocStore = opsRepo
 		subledgerTreasuryStore = opsRepo
 		subledgerAssetStore = opsRepo
+		subledgerWorkflowStore = repositories.NewPostgresSubledgerWorkflowRepo(dbPool)
 		crSubledgerStore = opsRepo
 	}
 	journalSvc := services.NewJournalService(journalRepo)
@@ -163,6 +165,10 @@ func main() {
 	subledgerTreasuryCtrl := controllers.NewSubledgerTreasuryController(subledgerTreasuryStore)
 	subledgerTreasuryCtrl.SetJournalCreator(journalSvc)
 	subledgerAssetCtrl := controllers.NewSubledgerAssetController(subledgerAssetStore)
+	subledgerWorkflowCtrl := controllers.NewSubledgerWorkflowController(subledgerWorkflowStore)
+	if memberRepo != nil {
+		subledgerWorkflowCtrl.SetNotifier(memberRepo)
+	}
 	var crStore controllers.ChangeRequestStore
 	if memberRepo != nil {
 		crStore = memberRepo
@@ -189,6 +195,7 @@ func main() {
 		subledgerDocCtrl.SetAuditLogger(auditLogRepo)
 		subledgerTreasuryCtrl.SetAuditLogger(auditLogRepo)
 		subledgerAssetCtrl.SetAuditLogger(auditLogRepo)
+		subledgerWorkflowCtrl.SetAuditLogger(auditLogRepo)
 		changeRequestCtrl.SetAuditLogger(auditLogRepo)
 	}
 
@@ -213,6 +220,7 @@ func main() {
 		SubledgerDocController:      subledgerDocCtrl,
 		SubledgerTreasuryController: subledgerTreasuryCtrl,
 		SubledgerAssetController:    subledgerAssetCtrl,
+		SubledgerWorkflowController: subledgerWorkflowCtrl,
 		ChangeRequestController:     changeRequestCtrl,
 		EnterpriseController:        enterpriseCtrl,
 	})

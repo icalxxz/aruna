@@ -267,6 +267,10 @@ func (c *SubledgerDocController) UpdateDocumentStatus(w http.ResponseWriter, r *
 		return
 	}
 	req.Status = strings.TrimSpace(req.Status)
+	if req.Status == models.WorkflowApprovedPosted || req.Status == models.WorkflowPendingAdmin || req.Status == models.WorkflowPendingSupervisor || req.Status == models.WorkflowNeedsRevision || req.Status == models.WorkflowRejected {
+		models.WriteJSON(w, http.StatusForbidden, models.APIResponse{Success: false, Error: "status workflow harus diubah melalui endpoint workflow resmi"})
+		return
+	}
 	if docID == "" || !isValidDocStatus(req.Status) {
 		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "valid document id and status are required"})
 		return

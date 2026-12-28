@@ -149,6 +149,9 @@ func (c *SubledgerMasterController) CreateParty(w http.ResponseWriter, r *http.R
 	}
 	p.CompanyID = ac.CompanyID
 	p.IsActive = true
+	p.CreatedByCode = ac.UserCode
+	p.WorkflowStatus = models.WorkflowDraft
+	p.Version = 1
 	if err := c.store.CreateParty(r.Context(), &p); err != nil {
 		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: err.Error()})
 		return

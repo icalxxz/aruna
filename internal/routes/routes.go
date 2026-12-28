@@ -37,6 +37,7 @@ type Dependencies struct {
 	SubledgerDocController      *controllers.SubledgerDocController
 	SubledgerTreasuryController *controllers.SubledgerTreasuryController
 	SubledgerAssetController    *controllers.SubledgerAssetController
+	SubledgerWorkflowController *controllers.SubledgerWorkflowController
 	ChangeRequestController     *controllers.ChangeRequestController
 	EnterpriseController        *controllers.EnterpriseController
 }
@@ -325,6 +326,19 @@ func NewRouter(deps Dependencies) http.Handler {
 		mux.Handle("POST /api/v1/fixed-assets", withRolesAndStaffScope(deps.SubledgerAssetController.CreateFixedAsset, models.ScopeAssets, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
 		mux.Handle("GET /api/v1/fixed-assets/{id}/depreciations", withRolesAndStaffScope(deps.SubledgerAssetController.ListDepreciationEntries, models.ScopeAssets, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
 		mux.Handle("POST /api/v1/fixed-assets/{id}/depreciations", withRolesAndStaffScope(deps.SubledgerAssetController.CreateDepreciationEntry, models.ScopeAssets, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
+	}
+
+	// Sub-Ledger Approval Workflow, Optimistic-Locked Edits & Revision History (4 tabs)
+	if deps.SubledgerWorkflowController != nil {
+		allSubledger := []models.Role{models.RoleAdmin, models.RoleSupervisor, models.RoleStaff}
+		mux.Handle("POST /api/v1/subledger/{entity_type}/{id}/submit-to-supervisor", withRoles(deps.SubledgerWorkflowController.SubmitToSupervisor, allSubledger...))
+		mux.Handle("POST /api/v1/subledger/{entity_type}/{id}/request-revision", withRoles(deps.SubledgerWorkflowController.RequestRevision, models.RoleAdmin, models.RoleSupervisor))
+		mux.Handle("POST /api/v1/subledger/{entity_type}/{id}/submit-to-admin", withRoles(deps.SubledgerWorkflowController.SubmitToAdmin, models.RoleAdmin, models.RoleSupervisor))
+		mux.Handle("POST /api/v1/subledger/{entity_type}/{id}/approve", adminOnly(deps.SubledgerWorkflowController.ApproveAndPost))
+		mux.Handle("POST /api/v1/subledger/{entity_type}/{id}/reject", adminOnly(deps.SubledgerWorkflowController.Reject))
+		mux.Handle("GET /api/v1/subledger/{entity_type}/{id}/revisions", withRoles(deps.SubledgerWorkflowController.GetRevisions, allSubledger...))
+		mux.Handle("PATCH /api/v1/subledger/{entity_type}/{id}", withRoles(deps.SubledgerWorkflowController.EditRecord, allSubledger...))
+		mux.Handle("DELETE /api/v1/subledger/{entity_type}/{id}", withRoles(deps.SubledgerWorkflowController.DeleteRecord, models.RoleAdmin, models.RoleStaff))
 	}
 
 	// Supervisor Edit/Delete Change Requests (PENDING_ADMIN_APPROVAL)

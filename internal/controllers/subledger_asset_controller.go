@@ -117,6 +117,9 @@ func (c *SubledgerAssetController) CreateFixedAsset(w http.ResponseWriter, r *ht
 	fa.CompanyID = ac.CompanyID
 	fa.Method = "straight_line"
 	fa.Status = "active"
+	fa.CreatedByCode = ac.UserCode
+	fa.WorkflowStatus = models.WorkflowDraft
+	fa.Version = 1
 	if err := c.store.CreateFixedAsset(r.Context(), &fa); err != nil {
 		writeMappedError(w, err, http.StatusBadRequest)
 		return

@@ -29,7 +29,8 @@ func scanMoneyStr(raw string) (utils.Money, error) {
 func (r *PostgresSubledgerOpsRepo) ListDocuments(ctx context.Context, companyID, docType, status string) ([]models.Document, error) {
 	query := `SELECT id, company_id, period_id, party_id, journal_id, doc_type, doc_number,
 		issue_date::text, due_date::text, currency, subtotal::text, tax_amount::text, total_amount::text,
-		status, created_by_code, created_at, updated_at
+		status, COALESCE(workflow_status,'draft'), COALESCE(version,1), COALESCE(review_note,''),
+		created_by_code, created_at, updated_at
 		FROM documents WHERE company_id = $1`
 	args := []any{pgCompanyID(companyID)}
 	if docType != "" {
@@ -54,7 +55,8 @@ func (r *PostgresSubledgerOpsRepo) ListDocuments(ctx context.Context, companyID,
 		var subStr, taxStr, totStr string
 		if err := rows.Scan(&d.ID, &d.CompanyID, &d.PeriodID, &d.PartyID, &d.JournalID, &d.DocType, &d.DocNumber,
 			&d.IssueDate, &d.DueDate, &d.Currency, &subStr, &taxStr, &totStr,
-			&d.Status, &d.CreatedByCode, &d.CreatedAt, &d.UpdatedAt); err != nil {
+			&d.Status, &d.WorkflowStatus, &d.Version, &d.ReviewNote,
+			&d.CreatedByCode, &d.CreatedAt, &d.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan document: %w", err)
 		}
 		if d.Subtotal, err = scanMoneyStr(subStr); err != nil {
@@ -81,11 +83,13 @@ func (r *PostgresSubledgerOpsRepo) GetDocumentByID(ctx context.Context, companyI
 	err := r.pool.QueryRow(ctx, `
 		SELECT id, company_id, period_id, party_id, journal_id, doc_type, doc_number,
 			issue_date::text, due_date::text, currency, subtotal::text, tax_amount::text, total_amount::text,
-			status, created_by_code, created_at, updated_at
+			status, COALESCE(workflow_status,'draft'), COALESCE(version,1), COALESCE(review_note,''),
+			created_by_code, created_at, updated_at
 		FROM documents WHERE company_id = $1 AND id = $2
 	`, cid, docID).Scan(&d.ID, &d.CompanyID, &d.PeriodID, &d.PartyID, &d.JournalID, &d.DocType, &d.DocNumber,
 		&d.IssueDate, &d.DueDate, &d.Currency, &subStr, &taxStr, &totStr,
-		&d.Status, &d.CreatedByCode, &d.CreatedAt, &d.UpdatedAt)
+		&d.Status, &d.WorkflowStatus, &d.Version, &d.ReviewNote,
+		&d.CreatedByCode, &d.CreatedAt, &d.UpdatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("document not found: %w", err)
 	}
@@ -331,7 +335,9 @@ func (r *PostgresSubledgerOpsRepo) CreateAttachment(ctx context.Context, a *mode
 
 func (r *PostgresSubledgerOpsRepo) ListPayments(ctx context.Context, companyID, direction string) ([]models.Payment, error) {
 	query := `SELECT id, company_id, party_id, journal_id, direction, payment_number, payment_date::text,
-		method, amount::text, currency, COALESCE(reference,''), created_by_code, created_at
+		method, amount::text, currency, COALESCE(reference,''),
+		COALESCE(workflow_status,'draft'), COALESCE(version,1), COALESCE(review_note,''),
+		created_by_code, created_at
 		FROM payments WHERE company_id = $1`
 	args := []any{pgCompanyID(companyID)}
 	if direction != "" {
@@ -351,7 +357,9 @@ func (r *PostgresSubledgerOpsRepo) ListPayments(ctx context.Context, companyID, 
 		var p models.Payment
 		var amtStr string
 		if err := rows.Scan(&p.ID, &p.CompanyID, &p.PartyID, &p.JournalID, &p.Direction, &p.PaymentNumber,
-			&p.PaymentDate, &p.Method, &amtStr, &p.Currency, &p.Reference, &p.CreatedByCode, &p.CreatedAt); err != nil {
+			&p.PaymentDate, &p.Method, &amtStr, &p.Currency, &p.Reference,
+			&p.WorkflowStatus, &p.Version, &p.ReviewNote,
+			&p.CreatedByCode, &p.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan payment: %w", err)
 		}
 		if p.Amount, err = scanMoneyStr(amtStr); err != nil {
@@ -659,7 +667,9 @@ func (r *PostgresSubledgerOpsRepo) ListFixedAssets(ctx context.Context, companyI
 	rows, err := r.pool.Query(ctx, `
 		SELECT id, company_id, asset_account_id, expense_account_id, accum_depr_account_id,
 			asset_code, name, acquisition_date::text, acquisition_cost::text, salvage_value::text,
-			useful_life_months, method, status, created_at
+			useful_life_months, method, status,
+			COALESCE(workflow_status,'draft'), COALESCE(version,1), COALESCE(review_note,''), COALESCE(created_by_code,''),
+			created_at
 		FROM fixed_assets WHERE company_id = $1 ORDER BY asset_code
 	`, pgCompanyID(companyID))
 	if err != nil {
@@ -673,7 +683,9 @@ func (r *PostgresSubledgerOpsRepo) ListFixedAssets(ctx context.Context, companyI
 		var costStr, salvStr string
 		if err := rows.Scan(&fa.ID, &fa.CompanyID, &fa.AssetAccountID, &fa.ExpenseAccountID, &fa.AccumDeprAccountID,
 			&fa.AssetCode, &fa.Name, &fa.AcquisitionDate, &costStr, &salvStr,
-			&fa.UsefulLifeMonths, &fa.Method, &fa.Status, &fa.CreatedAt); err != nil {
+			&fa.UsefulLifeMonths, &fa.Method, &fa.Status,
+			&fa.WorkflowStatus, &fa.Version, &fa.ReviewNote, &fa.CreatedByCode,
+			&fa.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan fixed_asset: %w", err)
 		}
 		if fa.AcquisitionCost, err = scanMoneyStr(costStr); err != nil {
@@ -731,14 +743,14 @@ func (r *PostgresSubledgerOpsRepo) CreateFixedAsset(ctx context.Context, fa *mod
 	return r.pool.QueryRow(ctx, `
 		INSERT INTO fixed_assets (
 			company_id, asset_account_id, expense_account_id, accum_depr_account_id,
-			asset_code, name, acquisition_date, acquisition_cost, salvage_value, useful_life_months, method, status
+			asset_code, name, acquisition_date, acquisition_cost, salvage_value, useful_life_months, method, status, created_by_code
 		) VALUES (
 			$1, $2, $3, $4,
-			$5, $6, $7::date, $8::numeric, $9::numeric, $10, $11, $12
+			$5, $6, $7::date, $8::numeric, $9::numeric, $10, $11, $12, $13
 		) RETURNING id, created_at
 	`, fa.CompanyID, fa.AssetAccountID, fa.ExpenseAccountID, fa.AccumDeprAccountID,
 		fa.AssetCode, fa.Name, fa.AcquisitionDate, fa.AcquisitionCost.String(), fa.SalvageValue.String(),
-		fa.UsefulLifeMonths, fa.Method, fa.Status).Scan(&fa.ID, &fa.CreatedAt)
+		fa.UsefulLifeMonths, fa.Method, fa.Status, fa.CreatedByCode).Scan(&fa.ID, &fa.CreatedAt)
 }
 
 func (r *PostgresSubledgerOpsRepo) UpdateFixedAsset(ctx context.Context, fa *models.FixedAsset) error {

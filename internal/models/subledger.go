@@ -38,6 +38,10 @@ type Party struct {
 	Email     string    `json:"email,omitempty"`
 	TaxID     string    `json:"tax_id,omitempty"`
 	IsActive  bool      `json:"is_active"`
+	CreatedByCode  string `json:"created_by_code,omitempty"`
+	WorkflowStatus string `json:"workflow_status,omitempty"`
+	Version        int    `json:"version,omitempty"`
+	ReviewNote     string `json:"review_note,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -102,8 +106,11 @@ type Document struct {
 	Subtotal      utils.Money    `json:"subtotal"`
 	TaxAmount     utils.Money    `json:"tax_amount"`
 	TotalAmount   utils.Money    `json:"total_amount"`
-	Status        string         `json:"status"` // draft | issued | partially_paid | paid | void
-	CreatedByCode string         `json:"created_by_code"`
+	Status         string         `json:"status"` // draft | issued | partially_paid | paid | void
+	WorkflowStatus string         `json:"workflow_status,omitempty"`
+	Version        int            `json:"version,omitempty"`
+	ReviewNote     string         `json:"review_note,omitempty"`
+	CreatedByCode  string         `json:"created_by_code"`
 	Lines         []DocumentLine `json:"lines,omitempty"`
 	CreatedAt     time.Time      `json:"created_at"`
 	UpdatedAt     time.Time      `json:"updated_at"`
@@ -135,8 +142,11 @@ type Payment struct {
 	Method        string              `json:"method"`       // bank_transfer | cash | card | other
 	Amount        utils.Money         `json:"amount"`
 	Currency      string              `json:"currency"`
-	Reference     string              `json:"reference,omitempty"`
-	CreatedByCode string              `json:"created_by_code"`
+	Reference      string              `json:"reference,omitempty"`
+	WorkflowStatus string              `json:"workflow_status,omitempty"`
+	Version        int                 `json:"version,omitempty"`
+	ReviewNote     string              `json:"review_note,omitempty"`
+	CreatedByCode  string              `json:"created_by_code"`
 	Allocations   []PaymentAllocation `json:"allocations,omitempty"`
 	CreatedAt     time.Time           `json:"created_at"`
 }
@@ -204,6 +214,10 @@ type FixedAsset struct {
 	UsefulLifeMonths   int         `json:"useful_life_months"`
 	Method             string      `json:"method"` // straight_line
 	Status             string      `json:"status"` // active | disposed | fully_depreciated
+	WorkflowStatus     string      `json:"workflow_status,omitempty"`
+	Version            int         `json:"version,omitempty"`
+	ReviewNote         string      `json:"review_note,omitempty"`
+	CreatedByCode      string      `json:"created_by_code,omitempty"`
 	CreatedAt          time.Time   `json:"created_at"`
 }
 

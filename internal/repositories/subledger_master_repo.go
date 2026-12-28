@@ -22,7 +22,9 @@ func NewPostgresSubledgerMasterRepo(pool *pgxpool.Pool) *PostgresSubledgerMaster
 // --- Parties ---
 
 func (r *PostgresSubledgerMasterRepo) ListParties(ctx context.Context, companyID, partyType string) ([]models.Party, error) {
-	query := `SELECT id, company_id, party_type, code, name, COALESCE(email,''), COALESCE(tax_id,''), is_active, created_at
+	query := `SELECT id, company_id, party_type, code, name, COALESCE(email,''), COALESCE(tax_id,''), is_active,
+		COALESCE(created_by_code,''), COALESCE(workflow_status,'draft'), COALESCE(version,1), COALESCE(review_note,''),
+		created_at
 		FROM parties WHERE company_id = $1`
 	args := []any{pgCompanyID(companyID)}
 	if partyType != "" {
@@ -39,7 +41,9 @@ func (r *PostgresSubledgerMasterRepo) ListParties(ctx context.Context, companyID
 	out := []models.Party{}
 	for rows.Next() {
 		var p models.Party
-		if err := rows.Scan(&p.ID, &p.CompanyID, &p.PartyType, &p.Code, &p.Name, &p.Email, &p.TaxID, &p.IsActive, &p.CreatedAt); err != nil {
+		if err := rows.Scan(&p.ID, &p.CompanyID, &p.PartyType, &p.Code, &p.Name, &p.Email, &p.TaxID, &p.IsActive,
+			&p.CreatedByCode, &p.WorkflowStatus, &p.Version, &p.ReviewNote,
+			&p.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan party: %w", err)
 		}
 		out = append(out, p)
@@ -54,10 +58,10 @@ func (r *PostgresSubledgerMasterRepo) CreateParty(ctx context.Context, p *models
 	}
 	p.CompanyID = cid
 	return r.pool.QueryRow(ctx, `
-		INSERT INTO parties (company_id, party_type, code, name, email, tax_id, is_active)
-		VALUES ($1, $2, $3, $4, NULLIF($5,''), NULLIF($6,''), $7)
+		INSERT INTO parties (company_id, party_type, code, name, email, tax_id, is_active, created_by_code)
+		VALUES ($1, $2, $3, $4, NULLIF($5,''), NULLIF($6,''), $7, $8)
 		RETURNING id, created_at
-	`, p.CompanyID, p.PartyType, p.Code, p.Name, p.Email, p.TaxID, p.IsActive).Scan(&p.ID, &p.CreatedAt)
+	`, p.CompanyID, p.PartyType, p.Code, p.Name, p.Email, p.TaxID, p.IsActive, p.CreatedByCode).Scan(&p.ID, &p.CreatedAt)
 }
 
 func (r *PostgresSubledgerMasterRepo) GetPartyByID(ctx context.Context, companyID, partyID string) (*models.Party, error) {
