@@ -66,7 +66,10 @@ func isValidDocStatusTransition(from, to string) bool {
 }
 
 func docScopeAllowed(ac *models.AuthContext, docType string) bool {
-	if ac.Role == models.RoleAdmin || ac.Role == models.RoleSupervisor {
+	if ac.Role == models.RoleAdmin {
+		return true
+	}
+	if ac.Role == models.RoleSupervisor && len(ac.Scopes) == 0 {
 		return true
 	}
 	if docType == "sales_invoice" || docType == "credit_note" {

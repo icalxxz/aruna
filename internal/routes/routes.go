@@ -190,12 +190,21 @@ func NewRouter(deps Dependencies) http.Handler {
 	}
 	withRolesAndStaffScope := func(h http.HandlerFunc, scope models.Scope, roles ...models.Role) http.Handler {
 		return middleware.FirebaseAuth(deps.Verifier)(middleware.RequireRoles(roles...)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if ac, ok := middleware.GetAuthContext(r.Context()); ok && ac.Role == models.RoleStaff && !ac.HasScope(scope) {
-				models.WriteJSON(w, http.StatusForbidden, models.APIResponse{
-					Success: false,
-					Error:   "insufficient scope permissions",
-				})
-				return
+			if ac, ok := middleware.GetAuthContext(r.Context()); ok {
+				if ac.Role == models.RoleStaff && !ac.HasScope(scope) {
+					models.WriteJSON(w, http.StatusForbidden, models.APIResponse{
+						Success: false,
+						Error:   "insufficient scope permissions",
+					})
+					return
+				}
+				if ac.Role == models.RoleSupervisor && len(ac.Scopes) > 0 && !ac.HasScope(scope) {
+					models.WriteJSON(w, http.StatusForbidden, models.APIResponse{
+						Success: false,
+						Error:   "insufficient supervisor scope permissions",
+					})
+					return
+				}
 			}
 			h.ServeHTTP(w, r)
 		})))
@@ -266,12 +275,15 @@ func NewRouter(deps Dependencies) http.Handler {
 		mux.Handle("POST /api/v1/accounts", adminOnly(deps.SubledgerMasterController.CreateAccount))
 		mux.Handle("GET /api/v1/parties", withRoles(deps.SubledgerMasterController.ListParties, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
 		mux.Handle("POST /api/v1/parties", middleware.FirebaseAuth(deps.Verifier)(middleware.RequireRoles(models.RoleAdmin, models.RoleSupervisor, models.RoleStaff)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if ac, ok := middleware.GetAuthContext(r.Context()); ok && ac.Role == models.RoleStaff && !ac.HasScope(models.ScopeSales) && !ac.HasScope(models.ScopeProcurement) {
-				models.WriteJSON(w, http.StatusForbidden, models.APIResponse{
-					Success: false,
-					Error:   "insufficient scope permissions for creating party",
-				})
-				return
+			if ac, ok := middleware.GetAuthContext(r.Context()); ok {
+				restricted := ac.Role == models.RoleStaff || (ac.Role == models.RoleSupervisor && len(ac.Scopes) > 0)
+				if restricted && !ac.HasScope(models.ScopeSales) && !ac.HasScope(models.ScopeProcurement) {
+					models.WriteJSON(w, http.StatusForbidden, models.APIResponse{
+						Success: false,
+						Error:   "insufficient scope permissions for creating party",
+					})
+					return
+				}
 			}
 			deps.SubledgerMasterController.CreateParty(w, r)
 		}))))
