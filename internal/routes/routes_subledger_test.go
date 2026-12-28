@@ -70,11 +70,11 @@ func TestSubledgerRoutesRBACAndScopes(t *testing.T) {
 			wantStatus: http.StatusServiceUnavailable,
 		},
 		{
-			name:       "supervisor blocked from creating payment",
+			name:       "supervisor allowed past guard to create payment (503 nil store)",
 			ac:         &models.AuthContext{CompanyID: "c1", Role: models.RoleSupervisor, Status: models.MemberStatusActive},
 			method:     http.MethodPost,
 			path:       "/api/v1/payments",
-			wantStatus: http.StatusForbidden,
+			wantStatus: http.StatusServiceUnavailable,
 		},
 		{
 			name:       "treasury staff blocked from fixed assets",

@@ -203,10 +203,10 @@ func NewRouter(deps Dependencies) http.Handler {
 	if deps.JournalController != nil {
 		mux.Handle("GET /api/v1/journals", withRoles(deps.JournalController.List, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
 		mux.Handle("GET /api/v1/journals/{id}", withRoles(deps.JournalController.GetByID, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
-		mux.Handle("POST /api/v1/journals", withRoles(deps.JournalController.CreateDraft, models.RoleAdmin, models.RoleStaff))
-		mux.Handle("PUT /api/v1/journals/{id}", withRoles(deps.JournalController.UpdateDraft, models.RoleAdmin, models.RoleStaff))
+		mux.Handle("POST /api/v1/journals", withRoles(deps.JournalController.CreateDraft, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
+		mux.Handle("PUT /api/v1/journals/{id}", withRoles(deps.JournalController.UpdateDraft, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
 		mux.Handle("DELETE /api/v1/journals/{id}", withRoles(deps.JournalController.DeleteDraft, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
-		mux.Handle("POST /api/v1/journals/{id}/submit", withRoles(deps.JournalController.Submit, models.RoleAdmin, models.RoleStaff))
+		mux.Handle("POST /api/v1/journals/{id}/submit", withRoles(deps.JournalController.Submit, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
 		mux.Handle("POST /api/v1/journals/{id}/approve", withRoles(deps.JournalController.Approve, models.RoleAdmin, models.RoleSupervisor))
 		mux.Handle("POST /api/v1/journals/{id}/reverse", withRoles(deps.JournalController.Reverse, models.RoleAdmin))
 	} else {
@@ -265,7 +265,7 @@ func NewRouter(deps Dependencies) http.Handler {
 		mux.Handle("GET /api/v1/accounts", withRoles(deps.SubledgerMasterController.ListAccounts, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff, models.RoleExecutive))
 		mux.Handle("POST /api/v1/accounts", adminOnly(deps.SubledgerMasterController.CreateAccount))
 		mux.Handle("GET /api/v1/parties", withRoles(deps.SubledgerMasterController.ListParties, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
-		mux.Handle("POST /api/v1/parties", middleware.FirebaseAuth(deps.Verifier)(middleware.RequireRoles(models.RoleAdmin, models.RoleStaff)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux.Handle("POST /api/v1/parties", middleware.FirebaseAuth(deps.Verifier)(middleware.RequireRoles(models.RoleAdmin, models.RoleSupervisor, models.RoleStaff)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if ac, ok := middleware.GetAuthContext(r.Context()); ok && ac.Role == models.RoleStaff && !ac.HasScope(models.ScopeSales) && !ac.HasScope(models.ScopeProcurement) {
 				models.WriteJSON(w, http.StatusForbidden, models.APIResponse{
 					Success: false,
@@ -288,30 +288,30 @@ func NewRouter(deps Dependencies) http.Handler {
 	if deps.SubledgerDocController != nil {
 		mux.Handle("GET /api/v1/documents", withRoles(deps.SubledgerDocController.ListDocuments, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
 		mux.Handle("GET /api/v1/documents/{id}", withRoles(deps.SubledgerDocController.GetDocument, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
-		mux.Handle("POST /api/v1/documents", withRoles(deps.SubledgerDocController.CreateDocument, models.RoleAdmin, models.RoleStaff))
-		mux.Handle("PATCH /api/v1/documents/{id}/status", withRoles(deps.SubledgerDocController.UpdateDocumentStatus, models.RoleAdmin, models.RoleStaff))
+		mux.Handle("POST /api/v1/documents", withRoles(deps.SubledgerDocController.CreateDocument, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
+		mux.Handle("PATCH /api/v1/documents/{id}/status", withRoles(deps.SubledgerDocController.UpdateDocumentStatus, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
 		mux.Handle("GET /api/v1/attachments", withRoles(deps.SubledgerDocController.ListAttachments, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
-		mux.Handle("POST /api/v1/attachments", withRoles(deps.SubledgerDocController.CreateAttachment, models.RoleAdmin, models.RoleStaff))
+		mux.Handle("POST /api/v1/attachments", withRoles(deps.SubledgerDocController.CreateAttachment, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
 	}
 
 	// Sub-Ledger Treasury (Payments, Allocations, Bank & Reconciliation)
 	if deps.SubledgerTreasuryController != nil {
 		mux.Handle("GET /api/v1/payments", withRolesAndStaffScope(deps.SubledgerTreasuryController.ListPayments, models.ScopeTreasury, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
-		mux.Handle("POST /api/v1/payments", withRolesAndStaffScope(deps.SubledgerTreasuryController.CreatePayment, models.ScopeTreasury, models.RoleAdmin, models.RoleStaff))
-		mux.Handle("POST /api/v1/payments/{id}/allocations", withRolesAndStaffScope(deps.SubledgerTreasuryController.AllocatePayment, models.ScopeTreasury, models.RoleAdmin, models.RoleStaff))
+		mux.Handle("POST /api/v1/payments", withRolesAndStaffScope(deps.SubledgerTreasuryController.CreatePayment, models.ScopeTreasury, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
+		mux.Handle("POST /api/v1/payments/{id}/allocations", withRolesAndStaffScope(deps.SubledgerTreasuryController.AllocatePayment, models.ScopeTreasury, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
 		mux.Handle("GET /api/v1/bank-accounts", withRolesAndStaffScope(deps.SubledgerTreasuryController.ListBankAccounts, models.ScopeTreasury, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
-		mux.Handle("POST /api/v1/bank-accounts", withRolesAndStaffScope(deps.SubledgerTreasuryController.CreateBankAccount, models.ScopeTreasury, models.RoleAdmin, models.RoleStaff))
+		mux.Handle("POST /api/v1/bank-accounts", withRolesAndStaffScope(deps.SubledgerTreasuryController.CreateBankAccount, models.ScopeTreasury, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
 		mux.Handle("GET /api/v1/bank-transactions", withRolesAndStaffScope(deps.SubledgerTreasuryController.ListBankTransactions, models.ScopeTreasury, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
-		mux.Handle("POST /api/v1/bank-transactions", withRolesAndStaffScope(deps.SubledgerTreasuryController.CreateBankTransaction, models.ScopeTreasury, models.RoleAdmin, models.RoleStaff))
-		mux.Handle("POST /api/v1/reconciliations", withRolesAndStaffScope(deps.SubledgerTreasuryController.CreateReconciliationMatch, models.ScopeTreasury, models.RoleAdmin, models.RoleStaff))
+		mux.Handle("POST /api/v1/bank-transactions", withRolesAndStaffScope(deps.SubledgerTreasuryController.CreateBankTransaction, models.ScopeTreasury, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
+		mux.Handle("POST /api/v1/reconciliations", withRolesAndStaffScope(deps.SubledgerTreasuryController.CreateReconciliationMatch, models.ScopeTreasury, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
 	}
 
 	// Sub-Ledger Fixed Assets & Depreciation
 	if deps.SubledgerAssetController != nil {
 		mux.Handle("GET /api/v1/fixed-assets", withRolesAndStaffScope(deps.SubledgerAssetController.ListFixedAssets, models.ScopeAssets, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
-		mux.Handle("POST /api/v1/fixed-assets", withRolesAndStaffScope(deps.SubledgerAssetController.CreateFixedAsset, models.ScopeAssets, models.RoleAdmin, models.RoleStaff))
+		mux.Handle("POST /api/v1/fixed-assets", withRolesAndStaffScope(deps.SubledgerAssetController.CreateFixedAsset, models.ScopeAssets, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
 		mux.Handle("GET /api/v1/fixed-assets/{id}/depreciations", withRolesAndStaffScope(deps.SubledgerAssetController.ListDepreciationEntries, models.ScopeAssets, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
-		mux.Handle("POST /api/v1/fixed-assets/{id}/depreciations", withRolesAndStaffScope(deps.SubledgerAssetController.CreateDepreciationEntry, models.ScopeAssets, models.RoleAdmin, models.RoleStaff))
+		mux.Handle("POST /api/v1/fixed-assets/{id}/depreciations", withRolesAndStaffScope(deps.SubledgerAssetController.CreateDepreciationEntry, models.ScopeAssets, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
 	}
 
 	// Enterprise Expansion v2.0 (Operating Mode, Delegated RBAC Queue, Checklists, AI Tracer & Executive Dashboard)

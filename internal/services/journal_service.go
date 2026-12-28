@@ -137,8 +137,10 @@ func (s *JournalService) UpdateDraft(
 	if existing.Status != models.JournalDraft && existing.Status != models.JournalRejected {
 		return nil, fmt.Errorf("cannot edit journal with status %q", existing.Status)
 	}
-	if actorRole == models.RoleStaff && existing.CreatedByCode != "" && !strings.EqualFold(existing.CreatedByCode, actorCode) {
-		return nil, fmt.Errorf("forbidden: staff can only edit their own journal entries")
+	if (actorRole == models.RoleStaff || actorRole == models.RoleSupervisor) &&
+		existing.CreatedByCode != "" &&
+		!strings.EqualFold(existing.CreatedByCode, actorCode) {
+		return nil, fmt.Errorf("forbidden: %s can only edit their own journal entries", actorRole)
 	}
 	if _, _, err := ValidateBalancedLines(entry.Lines); err != nil {
 		return nil, err
