@@ -176,6 +176,16 @@ func (s *JournalService) CreateDraft(ctx context.Context, entry *models.JournalE
 
 // Submit moves a draft or rejected journal into pending_review after re-checking balance.
 func (s *JournalService) Submit(ctx context.Context, companyID, journalID string) (*models.JournalEntry, error) {
+	return s.SubmitWithActor(ctx, companyID, journalID, models.RoleAdmin, "")
+}
+
+// SubmitWithActor enforces ownership so staff/supervisor can only submit their own draft/rejected entries.
+func (s *JournalService) SubmitWithActor(
+	ctx context.Context,
+	companyID, journalID string,
+	actorRole models.Role,
+	actorCode string,
+) (*models.JournalEntry, error) {
 	if s == nil || s.repo == nil {
 		return nil, fmt.Errorf("journal repository not configured")
 	}
@@ -185,6 +195,11 @@ func (s *JournalService) Submit(ctx context.Context, companyID, journalID string
 	}
 	if entry.Status != models.JournalDraft && entry.Status != models.JournalRejected {
 		return nil, fmt.Errorf("cannot submit journal with status %q", entry.Status)
+	}
+	if (actorRole == models.RoleStaff || actorRole == models.RoleSupervisor) &&
+		entry.CreatedByCode != "" &&
+		!strings.EqualFold(entry.CreatedByCode, actorCode) {
+		return nil, fmt.Errorf("forbidden: %s can only submit their own journal entries", actorRole)
 	}
 	if _, _, err := ValidateBalancedLines(entry.Lines); err != nil {
 		return nil, err

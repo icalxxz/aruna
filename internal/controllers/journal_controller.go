@@ -201,8 +201,12 @@ func (c *JournalController) Submit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
-	entry, err := c.svc.Submit(r.Context(), ac.CompanyID, id)
+	entry, err := c.svc.SubmitWithActor(r.Context(), ac.CompanyID, id, ac.Role, ac.UserCode)
 	if err != nil {
+		if strings.Contains(err.Error(), "forbidden:") {
+			models.WriteJSON(w, http.StatusForbidden, models.APIResponse{Success: false, Error: err.Error()})
+			return
+		}
 		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: err.Error()})
 		return
 	}
