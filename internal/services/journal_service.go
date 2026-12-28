@@ -99,11 +99,11 @@ func (s *JournalService) DeleteDraft(
 	if err != nil {
 		return err
 	}
-	if existing.Status == models.JournalPosted || existing.Status == models.JournalReversed {
+	if existing.Status == models.JournalPosted || existing.Status == models.JournalApprovedPosted || existing.Status == models.JournalReversed {
 		return fmt.Errorf("cannot delete %s journal; use reversal instead", existing.Status)
 	}
 	if actorRole == models.RoleStaff {
-		if existing.Status != models.JournalDraft {
+		if existing.Status != models.JournalDraft && existing.Status != models.JournalNeedsRevision {
 			return fmt.Errorf("forbidden: staff can only delete draft journals")
 		}
 		if existing.CreatedByCode != "" && !strings.EqualFold(existing.CreatedByCode, actorCode) {
@@ -137,13 +137,16 @@ func (s *JournalService) UpdateDraft(
 	if err != nil {
 		return nil, err
 	}
-	if existing.Status != models.JournalDraft && existing.Status != models.JournalRejected {
+	if existing.Status != models.JournalDraft && existing.Status != models.JournalRejected && existing.Status != models.JournalNeedsRevision && existing.Status != models.JournalPendingSupervisorApproval {
 		return nil, fmt.Errorf("cannot edit journal with status %q", existing.Status)
 	}
-	if (actorRole == models.RoleStaff || actorRole == models.RoleSupervisor) &&
-		existing.CreatedByCode != "" &&
-		!strings.EqualFold(existing.CreatedByCode, actorCode) {
-		return nil, fmt.Errorf("forbidden: %s can only edit their own journal entries", actorRole)
+	if actorRole == models.RoleStaff {
+		if existing.Status != models.JournalDraft && existing.Status != models.JournalRejected && existing.Status != models.JournalNeedsRevision {
+			return nil, fmt.Errorf("forbidden: staff can only edit draft or needs_revision journals")
+		}
+		if existing.CreatedByCode != "" && !strings.EqualFold(existing.CreatedByCode, actorCode) {
+			return nil, fmt.Errorf("forbidden: %s can only edit their own journal entries", actorRole)
+		}
 	}
 	if _, _, err := ValidateBalancedLines(entry.Lines); err != nil {
 		return nil, err
@@ -196,10 +199,10 @@ func (s *JournalService) SubmitWithActor(
 	if err != nil {
 		return nil, err
 	}
-	if entry.Status != models.JournalDraft && entry.Status != models.JournalRejected {
+	if entry.Status != models.JournalDraft && entry.Status != models.JournalRejected && entry.Status != models.JournalNeedsRevision {
 		return nil, fmt.Errorf("cannot submit journal with status %q", entry.Status)
 	}
-	if (actorRole == models.RoleStaff || actorRole == models.RoleSupervisor) &&
+	if actorRole == models.RoleStaff &&
 		entry.CreatedByCode != "" &&
 		!strings.EqualFold(entry.CreatedByCode, actorCode) {
 		return nil, fmt.Errorf("forbidden: %s can only submit their own journal entries", actorRole)
@@ -207,17 +210,22 @@ func (s *JournalService) SubmitWithActor(
 	if _, _, err := ValidateBalancedLines(entry.Lines); err != nil {
 		return nil, err
 	}
-	if err := s.repo.UpdateJournalStatus(ctx, companyID, journalID, models.JournalPendingReview, ""); err != nil {
+	if err := s.repo.UpdateJournalStatus(ctx, companyID, journalID, models.JournalPendingSupervisorApproval, ""); err != nil {
 		return nil, err
 	}
-	entry.Status = models.JournalPendingReview
+	entry.Status = models.JournalPendingSupervisorApproval
 	entry.RejectionReason = ""
 	return entry, nil
 }
 
-// DecideApproval records an admin or supervisor decision.
-// A journal transitions to posted ONLY when BOTH admin and supervisor approve.
-// If either rejects (including supervisor veto), status becomes rejected with reason.
+// DecideApproval enforces Supervisor-as-gatekeeper flow with Segregation of Duties:
+//   - Stage 1 (pending_supervisor_approval / legacy pending_review):
+//     * Only Supervisor may ACC -> pending_admin_approval, or reject -> needs_revision (reason required).
+//     * Admin CANNOT bypass Stage 1.
+//     * Self-approval blocked when Supervisor is also the creator.
+//   - Stage 2 (pending_admin_approval):
+//     * Only Admin may ACC -> approved_posted, or reject -> rejected (reason required).
+//     * Self-approval blocked when Admin is creator or Supervisor approver.
 func (s *JournalService) DecideApproval(
 	ctx context.Context,
 	companyID, journalID string,
@@ -230,7 +238,7 @@ func (s *JournalService) DecideApproval(
 		return "", fmt.Errorf("journal repository not configured")
 	}
 	if approverRole != models.RoleAdmin && approverRole != models.RoleSupervisor {
-		return "", fmt.Errorf("only admin or supervisor may approve/reject journals")
+		return "", fmt.Errorf("forbidden: only admin or supervisor may approve/reject journals")
 	}
 	if decision != models.DecisionApproved && decision != models.DecisionRejected {
 		return "", fmt.Errorf("invalid decision: %q", decision)
@@ -243,60 +251,86 @@ func (s *JournalService) DecideApproval(
 	if err != nil {
 		return "", err
 	}
-	if entry.Status != models.JournalPendingReview {
-		return "", fmt.Errorf("journal must be in pending_review to record approval (current: %q)", entry.Status)
-	}
 
-	approval := models.JournalApproval{
-		CompanyID:    companyID,
-		JournalID:    journalID,
-		ApproverRole: approverRole,
-		ApproverCode: approverCode,
-		Decision:     decision,
-		Reason:       strings.TrimSpace(reason),
-		DecidedAt:    time.Now().UTC(),
-	}
-	if err := s.repo.UpsertApproval(ctx, approval); err != nil {
-		return "", err
-	}
-
-	// Rejection (including supervisor veto) immediately rejects the journal for revision.
-	if decision == models.DecisionRejected {
-		if err := s.repo.UpdateJournalStatus(ctx, companyID, journalID, models.JournalRejected, approval.Reason); err != nil {
+	// Stage 1: Supervisor gatekeeper queue
+	if entry.Status == models.JournalPendingSupervisorApproval || entry.Status == models.JournalPendingReview {
+		if approverRole != models.RoleSupervisor {
+			return "", fmt.Errorf("gatekeeper: jurnal harus di-ACC oleh Supervisor terlebih dahulu sebelum masuk antrean Admin")
+		}
+		if decision == models.DecisionApproved && entry.CreatedByCode != "" && approverCode != "" && strings.EqualFold(entry.CreatedByCode, approverCode) {
+			return "", fmt.Errorf("forbidden: segregation of duties mencegah self-approval oleh pembuat jurnal")
+		}
+		approval := models.JournalApproval{
+			CompanyID:    companyID,
+			JournalID:    journalID,
+			ApproverRole: approverRole,
+			ApproverCode: approverCode,
+			Decision:     decision,
+			Reason:       strings.TrimSpace(reason),
+			DecidedAt:    time.Now().UTC(),
+		}
+		if err := s.repo.UpsertApproval(ctx, approval); err != nil {
 			return "", err
 		}
-		return models.JournalRejected, nil
-	}
-
-	approvals, err := s.repo.ListApprovals(ctx, companyID, journalID)
-	if err != nil {
-		return "", err
-	}
-
-	adminOK, supervisorOK := false, false
-	for _, a := range approvals {
-		if a.Decision != models.DecisionApproved {
-			continue
+		if decision == models.DecisionRejected {
+			if err := s.repo.UpdateJournalStatus(ctx, companyID, journalID, models.JournalNeedsRevision, approval.Reason); err != nil {
+				return "", err
+			}
+			return models.JournalNeedsRevision, nil
 		}
-		if a.ApproverRole == models.RoleAdmin {
-			adminOK = true
-		}
-		if a.ApproverRole == models.RoleSupervisor {
-			supervisorOK = true
-		}
-	}
-
-	if adminOK && supervisorOK {
 		if _, _, err := ValidateBalancedLines(entry.Lines); err != nil {
 			return "", err
 		}
-		if err := s.repo.UpdateJournalStatus(ctx, companyID, journalID, models.JournalPosted, ""); err != nil {
+		if err := s.repo.UpdateJournalStatus(ctx, companyID, journalID, models.JournalPendingAdminApproval, ""); err != nil {
 			return "", err
 		}
-		return models.JournalPosted, nil
+		return models.JournalPendingAdminApproval, nil
 	}
 
-	return models.JournalPendingReview, nil
+	// Stage 2: Admin final approval queue (only after Supervisor ACC)
+	if entry.Status == models.JournalPendingAdminApproval {
+		if approverRole != models.RoleAdmin {
+			return "", fmt.Errorf("forbidden: hanya Admin yang berwenang melakukan ACC final & posting")
+		}
+		if decision == models.DecisionApproved {
+			if entry.CreatedByCode != "" && approverCode != "" && strings.EqualFold(entry.CreatedByCode, approverCode) {
+				return "", fmt.Errorf("forbidden: segregation of duties mencegah self-approval oleh pembuat jurnal")
+			}
+			existingApprovals, _ := s.repo.ListApprovals(ctx, companyID, journalID)
+			for _, a := range existingApprovals {
+				if a.ApproverRole == models.RoleSupervisor && a.ApproverCode != "" && approverCode != "" && strings.EqualFold(a.ApproverCode, approverCode) {
+					return "", fmt.Errorf("forbidden: segregation of duties mencegah Supervisor sekaligus melakukan ACC final Admin")
+				}
+			}
+		}
+		approval := models.JournalApproval{
+			CompanyID:    companyID,
+			JournalID:    journalID,
+			ApproverRole: approverRole,
+			ApproverCode: approverCode,
+			Decision:     decision,
+			Reason:       strings.TrimSpace(reason),
+			DecidedAt:    time.Now().UTC(),
+		}
+		if err := s.repo.UpsertApproval(ctx, approval); err != nil {
+			return "", err
+		}
+		if decision == models.DecisionRejected {
+			if err := s.repo.UpdateJournalStatus(ctx, companyID, journalID, models.JournalRejected, approval.Reason); err != nil {
+				return "", err
+			}
+			return models.JournalRejected, nil
+		}
+		if _, _, err := ValidateBalancedLines(entry.Lines); err != nil {
+			return "", err
+		}
+		if err := s.repo.UpdateJournalStatus(ctx, companyID, journalID, models.JournalApprovedPosted, ""); err != nil {
+			return "", err
+		}
+		return models.JournalApprovedPosted, nil
+	}
+
+	return "", fmt.Errorf("journal must be in pending_supervisor_approval or pending_admin_approval to record decision (current: %q)", entry.Status)
 }
 
 // BuildReversal creates a reversal draft by swapping debit/credit on every line of a posted journal.
@@ -311,7 +345,7 @@ func (s *JournalService) BuildReversal(
 	if err != nil {
 		return nil, err
 	}
-	if orig.Status != models.JournalPosted {
+	if orig.Status != models.JournalPosted && orig.Status != models.JournalApprovedPosted {
 		return nil, fmt.Errorf("only posted journals can be reversed (current: %q)", orig.Status)
 	}
 

@@ -8,12 +8,13 @@ import (
 
 // Workflow statuses for the 4 sub-ledger tabs (documents, payments, parties, fixed_assets).
 const (
-	WorkflowDraft             = "draft"
-	WorkflowPendingSupervisor = "pending_supervisor_review"
-	WorkflowNeedsRevision     = "needs_revision"
-	WorkflowPendingAdmin      = "pending_admin_approval"
-	WorkflowApprovedPosted    = "approved_posted"
-	WorkflowRejected          = "rejected"
+	WorkflowDraft                     = "draft"
+	WorkflowPendingSupervisor         = "pending_supervisor_review"
+	WorkflowPendingSupervisorApproval = "pending_supervisor_approval"
+	WorkflowNeedsRevision             = "needs_revision"
+	WorkflowPendingAdmin              = "pending_admin_approval"
+	WorkflowApprovedPosted            = "approved_posted"
+	WorkflowRejected                  = "rejected"
 )
 
 // Sub-ledger entity types supported by the approval workflow & revision history.
@@ -52,11 +53,16 @@ func NormalizeSubledgerEntityType(raw string) (string, bool) {
 	}
 }
 
+func isPendingSupervisorStatus(s string) bool {
+	return s == WorkflowPendingSupervisor || s == WorkflowPendingSupervisorApproval
+}
+
 // IsValidWorkflowStatus reports whether s is a valid sub-ledger workflow status.
 func IsValidWorkflowStatus(s string) bool {
 	switch s {
 	case WorkflowDraft,
 		WorkflowPendingSupervisor,
+		WorkflowPendingSupervisorApproval,
 		WorkflowNeedsRevision,
 		WorkflowPendingAdmin,
 		WorkflowApprovedPosted,
@@ -68,9 +74,9 @@ func IsValidWorkflowStatus(s string) bool {
 }
 
 // CanTransitionWorkflow enforces the strict state machine:
-//   - draft -> pending_supervisor_review
-//   - needs_revision -> pending_supervisor_review
-//   - pending_supervisor_review -> needs_revision | pending_admin_approval
+//   - draft -> pending_supervisor_review | pending_supervisor_approval
+//   - needs_revision -> pending_supervisor_review | pending_supervisor_approval
+//   - pending_supervisor_review | pending_supervisor_approval -> needs_revision | pending_admin_approval
 //   - pending_admin_approval -> approved_posted | needs_revision | rejected
 // Direct jumps to approved_posted from any other state are blocked.
 func CanTransitionWorkflow(from, to string) bool {
@@ -79,8 +85,8 @@ func CanTransitionWorkflow(from, to string) bool {
 	}
 	switch from {
 	case WorkflowDraft, WorkflowNeedsRevision:
-		return to == WorkflowPendingSupervisor
-	case WorkflowPendingSupervisor:
+		return isPendingSupervisorStatus(to)
+	case WorkflowPendingSupervisor, WorkflowPendingSupervisorApproval:
 		return to == WorkflowNeedsRevision || to == WorkflowPendingAdmin
 	case WorkflowPendingAdmin:
 		return to == WorkflowApprovedPosted || to == WorkflowNeedsRevision || to == WorkflowRejected
@@ -112,11 +118,11 @@ func ValidateWorkflowActor(ac *AuthContext, action, fromStatus, createdByCode, s
 		if ac.Role != RoleSupervisor && ac.Role != RoleAdmin {
 			return fmt.Errorf("hanya Supervisor atau Admin yang dapat meminta revisi")
 		}
-		if fromStatus != WorkflowPendingSupervisor && fromStatus != WorkflowPendingAdmin {
-			return fmt.Errorf("revisi hanya dapat diminta saat status pending_supervisor_review atau pending_admin_approval")
+		if !isPendingSupervisorStatus(fromStatus) && fromStatus != WorkflowPendingAdmin {
+			return fmt.Errorf("revisi hanya dapat diminta saat status pending_supervisor_approval atau pending_admin_approval")
 		}
-		if ac.Role == RoleSupervisor && fromStatus != WorkflowPendingSupervisor {
-			return fmt.Errorf("supervisor hanya dapat meminta revisi pada antrean pending_supervisor_review")
+		if ac.Role == RoleSupervisor && !isPendingSupervisorStatus(fromStatus) {
+			return fmt.Errorf("supervisor hanya dapat meminta revisi pada antrean pending_supervisor_approval")
 		}
 		return nil
 
@@ -124,8 +130,8 @@ func ValidateWorkflowActor(ac *AuthContext, action, fromStatus, createdByCode, s
 		if ac.Role != RoleSupervisor && ac.Role != RoleAdmin {
 			return fmt.Errorf("hanya Supervisor yang dapat mengajukan data ke Admin")
 		}
-		if fromStatus != WorkflowPendingSupervisor {
-			return fmt.Errorf("data harus berada pada status pending_supervisor_review sebelum diajukan ke Admin")
+		if !isPendingSupervisorStatus(fromStatus) {
+			return fmt.Errorf("data harus berada pada status pending_supervisor_approval sebelum diajukan ke Admin")
 		}
 		return nil
 

@@ -150,6 +150,9 @@ func main() {
 	}
 	journalSvc := services.NewJournalService(journalRepo)
 	journalCtrl := controllers.NewJournalController(journalSvc)
+	if memberRepo != nil {
+		journalCtrl.SetNotifier(memberRepo)
+	}
 	cashflowSvc := services.NewCashflowService(cashflowRepo)
 	cashflowCtrl := controllers.NewCashflowController(cashflowSvc)
 	auditSvc := services.NewAuditService(rules, cfg.AIModel, geminiClient, auditStore)

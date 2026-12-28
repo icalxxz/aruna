@@ -3,8 +3,12 @@ package controllers
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
+	"time"
+
+	"github.com/google/uuid"
 
 	"backend/internal/middleware"
 	"backend/internal/models"
@@ -20,12 +24,18 @@ type AuditLogger interface {
 // JournalController exposes double-entry journal, dual-approval, and reversal endpoints.
 type JournalController struct {
 	svc      *services.JournalService
+	notif    NotificationCreator
 	auditLog AuditLogger
 }
 
 // NewJournalController constructs a JournalController.
 func NewJournalController(svc *services.JournalService) *JournalController {
 	return &JournalController{svc: svc}
+}
+
+// SetNotifier attaches an optional in-app notification creator.
+func (c *JournalController) SetNotifier(n NotificationCreator) {
+	c.notif = n
 }
 
 // SetAuditLogger attaches an optional append-only audit_logs writer.
@@ -235,8 +245,28 @@ func (c *JournalController) Approve(w http.ResponseWriter, r *http.Request) {
 
 	newStatus, err := c.svc.DecideApproval(r.Context(), ac.CompanyID, id, ac.Role, ac.UserCode, req.Decision, note)
 	if err != nil {
-		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: err.Error()})
+		code := http.StatusBadRequest
+		if strings.Contains(err.Error(), "forbidden:") {
+			code = http.StatusForbidden
+		} else if strings.Contains(err.Error(), "gatekeeper:") {
+			code = http.StatusConflict
+		}
+		models.WriteJSON(w, code, models.APIResponse{Success: false, Error: err.Error()})
 		return
+	}
+	if newStatus == models.JournalPendingAdminApproval && c.notif != nil {
+		_ = c.notif.CreateNotification(r.Context(), models.AppNotification{
+			ID:            uuid.NewString(),
+			CompanyID:     ac.CompanyID,
+			RecipientRole: models.RoleAdmin,
+			Type:          "journal_pending_admin",
+			Title:         "Jurnal Menunggu ACC Final Admin",
+			Message:       fmt.Sprintf("Jurnal %s telah di-ACC Supervisor %s dan masuk antrean ACC Admin.", id, ac.UserCode),
+			TargetTab:     "journals",
+			RefID:         id,
+			IsRead:        false,
+			CreatedAt:     time.Now().UTC(),
+		})
 	}
 	c.logMutation(r.Context(), ac, "journal.approval_decision", id, map[string]any{
 		"role":        ac.Role,

@@ -71,6 +71,25 @@ type workflowActionBody struct {
 	Reason  string `json:"reason"`
 }
 
+func isStaffScopeAllowedForEntity(ac *models.AuthContext, entityType string) bool {
+	if ac.Role == models.RoleAdmin || ac.Role == models.RoleSupervisor {
+		return true
+	}
+	if ac.Role != models.RoleStaff {
+		return false
+	}
+	switch entityType {
+	case models.SubledgerEntityDocument, models.SubledgerEntityParty:
+		return ac.HasScope(models.ScopeSales) || ac.HasScope(models.ScopeProcurement)
+	case models.SubledgerEntityPayment:
+		return ac.HasScope(models.ScopeTreasury)
+	case models.SubledgerEntityFixedAsset:
+		return ac.HasScope(models.ScopeAssets)
+	default:
+		return false
+	}
+}
+
 func (c *SubledgerWorkflowController) resolveParams(w http.ResponseWriter, r *http.Request) (*models.AuthContext, string, string, bool) {
 	ac, ok := middleware.GetAuthContext(r.Context())
 	if !ok {
@@ -84,6 +103,13 @@ func (c *SubledgerWorkflowController) resolveParams(w http.ResponseWriter, r *ht
 	entityType, valid := models.NormalizeSubledgerEntityType(r.PathValue("entity_type"))
 	if !valid {
 		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "entity_type harus documents, payments, parties, atau fixed_assets"})
+		return nil, "", "", false
+	}
+	if !isStaffScopeAllowedForEntity(ac, entityType) {
+		models.WriteJSON(w, http.StatusForbidden, models.APIResponse{
+			Success: false,
+			Error:   fmt.Sprintf("akses ditolak: scope Anda tidak memiliki izin pada tab %s", entityType),
+		})
 		return nil, "", "", false
 	}
 	entityID := strings.TrimSpace(r.PathValue("id"))

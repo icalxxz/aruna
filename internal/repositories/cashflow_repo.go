@@ -55,7 +55,7 @@ func (r *PostgresCashflowRepo) GetQuarterlyCashflow(ctx context.Context, company
 		JOIN accounts a ON a.id = jl.account_id AND a.company_id = jl.company_id
 		WHERE je.company_id = $1
 		  AND je.period_id = $2
-		  AND je.status = 'posted'
+		  AND je.status IN ('posted', 'approved_posted')
 		  AND a.is_cash_account = TRUE
 	`, cid, periodID).Scan(&inflowStr, &outflowStr)
 	if err != nil {
@@ -77,7 +77,7 @@ func (r *PostgresCashflowRepo) GetQuarterlyCashflow(ctx context.Context, company
 		JOIN accounts a ON a.id = jl.account_id AND a.company_id = jl.company_id
 		WHERE je.company_id = $1
 		  AND je.period_id = $2
-		  AND je.status = 'posted'
+		  AND je.status IN ('posted', 'approved_posted')
 		  AND a.is_cash_account = TRUE
 		ORDER BY je.id::text ASC
 	`, cid, periodID)

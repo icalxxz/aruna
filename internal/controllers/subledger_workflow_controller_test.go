@@ -110,8 +110,8 @@ func wfReq(method, path, entityType, id, body string, ac *models.AuthContext) *h
 }
 
 func TestSubledgerWorkflowStateMachineRBACAndSoD(t *testing.T) {
-	staff := &models.AuthContext{CompanyID: "c1", UserCode: "STF-1", Role: models.RoleStaff, Status: models.MemberStatusActive}
-	otherStaff := &models.AuthContext{CompanyID: "c1", UserCode: "STF-2", Role: models.RoleStaff, Status: models.MemberStatusActive}
+	staff := &models.AuthContext{CompanyID: "c1", UserCode: "STF-1", Role: models.RoleStaff, Scopes: []models.Scope{models.ScopeSales}, Status: models.MemberStatusActive}
+	otherStaff := &models.AuthContext{CompanyID: "c1", UserCode: "STF-2", Role: models.RoleStaff, Scopes: []models.Scope{models.ScopeSales}, Status: models.MemberStatusActive}
 	sup := &models.AuthContext{CompanyID: "c1", UserCode: "SUP-1", Role: models.RoleSupervisor, Status: models.MemberStatusActive}
 	admin := &models.AuthContext{CompanyID: "c1", UserCode: "ADM-1", Role: models.RoleAdmin, Status: models.MemberStatusActive}
 
@@ -257,5 +257,110 @@ func TestSubledgerWorkflowSoDSelfApprovalBlocked(t *testing.T) {
 	}
 	if err := models.ValidateWorkflowActor(admin, models.RevActionApprovePost, models.WorkflowPendingAdmin, "STF-1", "STF-1", "SUP-1"); err != nil {
 		t.Fatalf("expected distinct admin to approve, got %v", err)
+	}
+}
+
+func TestSubledgerWorkflowStaffScopeEnforcement(t *testing.T) {
+	cases := []struct {
+		name       string
+		ac         *models.AuthContext
+		entityType string
+		wantStatus int
+	}{
+		{
+			name:       "sales staff allowed on documents",
+			ac:         &models.AuthContext{CompanyID: "c1", UserCode: "SLS-1", Role: models.RoleStaff, Scopes: []models.Scope{models.ScopeSales}, Status: models.MemberStatusActive},
+			entityType: "documents",
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "sales staff allowed on parties",
+			ac:         &models.AuthContext{CompanyID: "c1", UserCode: "SLS-1", Role: models.RoleStaff, Scopes: []models.Scope{models.ScopeSales}, Status: models.MemberStatusActive},
+			entityType: "parties",
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "sales staff forbidden on payments",
+			ac:         &models.AuthContext{CompanyID: "c1", UserCode: "SLS-1", Role: models.RoleStaff, Scopes: []models.Scope{models.ScopeSales}, Status: models.MemberStatusActive},
+			entityType: "payments",
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "sales staff forbidden on fixed_assets",
+			ac:         &models.AuthContext{CompanyID: "c1", UserCode: "SLS-1", Role: models.RoleStaff, Scopes: []models.Scope{models.ScopeSales}, Status: models.MemberStatusActive},
+			entityType: "fixed_assets",
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "procurement staff allowed on parties",
+			ac:         &models.AuthContext{CompanyID: "c1", UserCode: "PRC-1", Role: models.RoleStaff, Scopes: []models.Scope{models.ScopeProcurement}, Status: models.MemberStatusActive},
+			entityType: "parties",
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "treasury staff allowed on payments",
+			ac:         &models.AuthContext{CompanyID: "c1", UserCode: "TRS-1", Role: models.RoleStaff, Scopes: []models.Scope{models.ScopeTreasury}, Status: models.MemberStatusActive},
+			entityType: "payments",
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "treasury staff forbidden on documents",
+			ac:         &models.AuthContext{CompanyID: "c1", UserCode: "TRS-1", Role: models.RoleStaff, Scopes: []models.Scope{models.ScopeTreasury}, Status: models.MemberStatusActive},
+			entityType: "documents",
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "treasury staff forbidden on parties write",
+			ac:         &models.AuthContext{CompanyID: "c1", UserCode: "TRS-1", Role: models.RoleStaff, Scopes: []models.Scope{models.ScopeTreasury}, Status: models.MemberStatusActive},
+			entityType: "parties",
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "assets staff allowed on fixed_assets",
+			ac:         &models.AuthContext{CompanyID: "c1", UserCode: "AST-1", Role: models.RoleStaff, Scopes: []models.Scope{models.ScopeAssets}, Status: models.MemberStatusActive},
+			entityType: "fixed_assets",
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "assets staff forbidden on payments",
+			ac:         &models.AuthContext{CompanyID: "c1", UserCode: "AST-1", Role: models.RoleStaff, Scopes: []models.Scope{models.ScopeAssets}, Status: models.MemberStatusActive},
+			entityType: "payments",
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "no-scope staff forbidden on documents",
+			ac:         &models.AuthContext{CompanyID: "c1", UserCode: "NON-1", Role: models.RoleStaff, Status: models.MemberStatusActive},
+			entityType: "documents",
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "supervisor allowed on all 4 tabs",
+			ac:         &models.AuthContext{CompanyID: "c1", UserCode: "SUP-1", Role: models.RoleSupervisor, Scopes: []models.Scope{models.ScopeTreasury}, Status: models.MemberStatusActive},
+			entityType: "fixed_assets",
+			wantStatus: http.StatusOK,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &stubWorkflowStore{
+				state: &repositories.SubledgerWorkflowState{
+					ID:             "22222222-2222-2222-2222-222222222222",
+					CompanyID:      "c1",
+					EntityType:     tc.entityType,
+					Label:          "REC-1",
+					WorkflowStatus: models.WorkflowDraft,
+					Version:        1,
+					CreatedByCode:  tc.ac.UserCode,
+					Snapshot:       map[string]any{"name": "Old"},
+				},
+			}
+			ctrl := NewSubledgerWorkflowController(store)
+			rec := httptest.NewRecorder()
+			ctrl.EditRecord(rec, wfReq(http.MethodPatch, "/x", tc.entityType, store.state.ID, `{"version":1,"name":"New"}`, tc.ac))
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("%s: got %d, want %d: %s", tc.name, rec.Code, tc.wantStatus, rec.Body.String())
+			}
+		})
 	}
 }

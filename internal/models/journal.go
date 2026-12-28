@@ -10,11 +10,15 @@ import (
 type JournalStatus string
 
 const (
-	JournalDraft         JournalStatus = "draft"
-	JournalPendingReview JournalStatus = "pending_review"
-	JournalPosted        JournalStatus = "posted"
-	JournalRejected      JournalStatus = "rejected"
-	JournalReversed      JournalStatus = "reversed"
+	JournalDraft                      JournalStatus = "draft"
+	JournalPendingReview              JournalStatus = "pending_review" // legacy alias
+	JournalPendingSupervisorApproval  JournalStatus = "pending_supervisor_approval"
+	JournalPendingAdminApproval       JournalStatus = "pending_admin_approval"
+	JournalNeedsRevision              JournalStatus = "needs_revision"
+	JournalPosted                     JournalStatus = "posted" // legacy alias
+	JournalApprovedPosted             JournalStatus = "approved_posted"
+	JournalRejected                   JournalStatus = "rejected"
+	JournalReversed                   JournalStatus = "reversed"
 )
 
 // ApprovalDecision represents an admin or supervisor decision on a journal.

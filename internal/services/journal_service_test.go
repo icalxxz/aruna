@@ -80,6 +80,7 @@ func TestDualApprovalAndReversalLifecycle(t *testing.T) {
 		PeriodID:      "p-1",
 		JournalNumber: "JRN-001",
 		Description:   "Penjualan tunai",
+		CreatedByCode: "STF-1",
 		Lines: []models.JournalLine{
 			{AccountID: "acc-cash", Debit: 100000},
 			{AccountID: "acc-rev", Credit: 100000},
@@ -89,35 +90,55 @@ func TestDualApprovalAndReversalLifecycle(t *testing.T) {
 	if err := svc.CreateDraft(ctx, draft); err != nil {
 		t.Fatalf("CreateDraft failed: %v", err)
 	}
-	if _, err := svc.Submit(ctx, "comp-1", "j-1"); err != nil {
-		t.Fatalf("Submit failed: %v", err)
+	sub, err := svc.SubmitWithActor(ctx, "comp-1", "j-1", models.RoleStaff, "STF-1")
+	if err != nil || sub.Status != models.JournalPendingSupervisorApproval {
+		t.Fatalf("Submit expected pending_supervisor_approval, got %q err=%v", sub.Status, err)
 	}
 
-	// Admin approval alone must stay pending_review
-	status, err := svc.DecideApproval(ctx, "comp-1", "j-1", models.RoleAdmin, "ADM-1", models.DecisionApproved, "")
-	if err != nil || status != models.JournalPendingReview {
-		t.Fatalf("expected pending_review after admin only, got %q err=%v", status, err)
+	// Admin CANNOT bypass Supervisor gatekeeper
+	if _, err := svc.DecideApproval(ctx, "comp-1", "j-1", models.RoleAdmin, "ADM-1", models.DecisionApproved, ""); err == nil {
+		t.Fatal("expected gatekeeper error when admin tries to approve before supervisor")
 	}
 
-	// Supervisor veto must reject (and require reason)
+	// Supervisor self-approval blocked (SoD)
+	if _, err := svc.DecideApproval(ctx, "comp-1", "j-1", models.RoleSupervisor, "STF-1", models.DecisionApproved, ""); err == nil {
+		t.Fatal("expected SoD error when creator acts as supervisor approver")
+	}
+
+	// Supervisor request revision must require reason -> needs_revision
 	if _, err := svc.DecideApproval(ctx, "comp-1", "j-1", models.RoleSupervisor, "SUP-1", models.DecisionRejected, ""); err == nil {
 		t.Fatal("expected error when rejecting without reason")
 	}
-	status, err = svc.DecideApproval(ctx, "comp-1", "j-1", models.RoleSupervisor, "SUP-1", models.DecisionRejected, "Nominal belum sesuai faktur")
-	if err != nil || status != models.JournalRejected {
-		t.Fatalf("expected rejected after supervisor veto, got %q err=%v", status, err)
+	status, err := svc.DecideApproval(ctx, "comp-1", "j-1", models.RoleSupervisor, "SUP-1", models.DecisionRejected, "Nominal belum sesuai faktur")
+	if err != nil || status != models.JournalNeedsRevision {
+		t.Fatalf("expected needs_revision after supervisor reject, got %q err=%v", status, err)
 	}
 
-	// Resubmit & both approve -> posted
-	if _, err := svc.Submit(ctx, "comp-1", "j-1"); err != nil {
+	// Staff resubmits -> pending_supervisor_approval
+	if _, err := svc.SubmitWithActor(ctx, "comp-1", "j-1", models.RoleStaff, "STF-1"); err != nil {
 		t.Fatalf("resubmit failed: %v", err)
 	}
-	if _, err := svc.DecideApproval(ctx, "comp-1", "j-1", models.RoleAdmin, "ADM-1", models.DecisionApproved, ""); err != nil {
-		t.Fatalf("admin approve failed: %v", err)
-	}
+
+	// Supervisor ACC -> pending_admin_approval
 	status, err = svc.DecideApproval(ctx, "comp-1", "j-1", models.RoleSupervisor, "SUP-1", models.DecisionApproved, "")
-	if err != nil || status != models.JournalPosted {
-		t.Fatalf("expected posted after dual approval, got %q err=%v", status, err)
+	if err != nil || status != models.JournalPendingAdminApproval {
+		t.Fatalf("expected pending_admin_approval after supervisor ACC, got %q err=%v", status, err)
+	}
+
+	// Supervisor CANNOT perform final Admin posting
+	if _, err := svc.DecideApproval(ctx, "comp-1", "j-1", models.RoleSupervisor, "SUP-1", models.DecisionApproved, ""); err == nil {
+		t.Fatal("expected error when supervisor tries final ACC/post")
+	}
+
+	// Admin self-approval blocked if same code as Supervisor
+	if _, err := svc.DecideApproval(ctx, "comp-1", "j-1", models.RoleAdmin, "SUP-1", models.DecisionApproved, ""); err == nil {
+		t.Fatal("expected SoD error when supervisor also attempts final admin ACC")
+	}
+
+	// Distinct Admin final ACC -> approved_posted
+	status, err = svc.DecideApproval(ctx, "comp-1", "j-1", models.RoleAdmin, "ADM-1", models.DecisionApproved, "")
+	if err != nil || status != models.JournalApprovedPosted {
+		t.Fatalf("expected approved_posted after admin ACC, got %q err=%v", status, err)
 	}
 
 	// Reversal swaps debit/credit
