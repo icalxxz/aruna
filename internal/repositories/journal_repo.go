@@ -2,7 +2,9 @@ package repositories
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -45,6 +47,9 @@ func (r *PostgresJournalRepo) GetJournalByID(ctx context.Context, companyID, jou
 		&entry.ReversalOfID, &entry.CreatedByCode, &entry.CreatedAt, &entry.UpdatedAt,
 	)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, &ValidationError{Field: "journal_id", Message: fmt.Sprintf("jurnal %s tidak ditemukan pada perusahaan aktif", journalID), StatusCode: http.StatusNotFound}
+		}
 		return nil, fmt.Errorf("get journal %s: %w", journalID, err)
 	}
 	if rejectionReason != nil {
@@ -56,21 +61,39 @@ func (r *PostgresJournalRepo) GetJournalByID(ctx context.Context, companyID, jou
 		return nil, err
 	}
 	entry.Lines = lines
+	var td, tc utils.Money
+	for _, l := range lines {
+		td += l.Debit
+		tc += l.Credit
+	}
+	entry.TotalDebit = td
+	entry.TotalCredit = tc
 	return &entry, nil
 }
 
-// ListJournals returns journal headers for a tenant ordered by newest first.
+// ListJournals returns journal headers for a tenant ordered by newest first, hydrated with total_debit and total_credit.
 func (r *PostgresJournalRepo) ListJournals(ctx context.Context, companyID string) ([]models.JournalEntry, error) {
 	if r == nil || r.pool == nil {
 		return nil, fmt.Errorf("postgres pool is not initialized")
 	}
 
 	rows, err := r.pool.Query(ctx, `
-		SELECT id, company_id, period_id, journal_number, entry_date, description,
-		       status, rejection_reason, reversal_of_id, created_by_code, created_at, updated_at
-		FROM journal_entries
-		WHERE company_id = $1
-		ORDER BY entry_date DESC, created_at DESC
+		SELECT je.id, je.company_id, je.period_id, je.journal_number, je.entry_date, je.description,
+		       je.status, je.rejection_reason, je.reversal_of_id, je.created_by_code,
+		       COALESCE(agg.total_debit, 0)::numeric(18,2)::text,
+		       COALESCE(agg.total_credit, 0)::numeric(18,2)::text,
+		       je.created_at, je.updated_at
+		FROM journal_entries je
+		LEFT JOIN (
+			SELECT company_id, journal_id,
+			       SUM(debit) AS total_debit,
+			       SUM(credit) AS total_credit
+			FROM journal_lines
+			WHERE company_id = $1
+			GROUP BY company_id, journal_id
+		) agg ON agg.company_id = je.company_id AND agg.journal_id = je.id
+		WHERE je.company_id = $1
+		ORDER BY je.entry_date DESC, je.created_at DESC
 		LIMIT 100
 	`, pgCompanyID(companyID))
 	if err != nil {
@@ -82,15 +105,24 @@ func (r *PostgresJournalRepo) ListJournals(ctx context.Context, companyID string
 	for rows.Next() {
 		var entry models.JournalEntry
 		var rejectionReason *string
+		var debitStr, creditStr string
 		if err := rows.Scan(
 			&entry.ID, &entry.CompanyID, &entry.PeriodID, &entry.JournalNumber,
 			&entry.EntryDate, &entry.Description, &entry.Status, &rejectionReason,
-			&entry.ReversalOfID, &entry.CreatedByCode, &entry.CreatedAt, &entry.UpdatedAt,
+			&entry.ReversalOfID, &entry.CreatedByCode,
+			&debitStr, &creditStr,
+			&entry.CreatedAt, &entry.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan journal: %w", err)
 		}
 		if rejectionReason != nil {
 			entry.RejectionReason = *rejectionReason
+		}
+		if entry.TotalDebit, err = utils.ParseMoney(debitStr); err != nil {
+			return nil, fmt.Errorf("parse total_debit %q: %w", debitStr, err)
+		}
+		if entry.TotalCredit, err = utils.ParseMoney(creditStr); err != nil {
+			return nil, fmt.Errorf("parse total_credit %q: %w", creditStr, err)
 		}
 		result = append(result, entry)
 	}
@@ -190,11 +222,29 @@ func (r *PostgresJournalRepo) UpdateJournal(ctx context.Context, entry *models.J
 		    description = $6,
 		    updated_at = NOW()
 		WHERE company_id = $1 AND id = $2
-		  AND status IN ('draft', 'rejected', 'pending_review')
+		  AND status IN ('draft', 'rejected', 'needs_revision', 'pending_review', 'pending_supervisor_approval', 'pending_admin_approval')
 		RETURNING updated_at
 	`, cid, entry.ID, entry.PeriodID, entry.JournalNumber, entry.EntryDate, entry.Description,
 	).Scan(&entry.UpdatedAt)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			var curStatus string
+			checkErr := tx.QueryRow(ctx, `
+				SELECT status FROM journal_entries WHERE company_id = $1 AND id = $2
+			`, cid, entry.ID).Scan(&curStatus)
+			if errors.Is(checkErr, pgx.ErrNoRows) {
+				return &ValidationError{
+					Field:      "journal_id",
+					Message:    fmt.Sprintf("jurnal %s tidak ditemukan pada perusahaan aktif", entry.ID),
+					StatusCode: http.StatusNotFound,
+				}
+			}
+			return &ValidationError{
+				Field:      "status",
+				Message:    fmt.Sprintf("jurnal %s tidak dapat diperbarui pada status %q (konflik status atau sudah diposting)", entry.ID, curStatus),
+				StatusCode: http.StatusConflict,
+			}
+		}
 		return fmt.Errorf("update journal_entry %s: %w", entry.ID, err)
 	}
 
@@ -253,13 +303,18 @@ func (r *PostgresJournalRepo) DeleteJournal(ctx context.Context, companyID, jour
 	tag, err := tx.Exec(ctx, `
 		DELETE FROM journal_entries
 		WHERE company_id = $1 AND id = $2
-		  AND status IN ('draft', 'rejected', 'pending_review')
+		  AND status IN ('draft', 'rejected', 'needs_revision', 'pending_review', 'pending_supervisor_approval')
 	`, cid, journalID)
 	if err != nil {
 		return fmt.Errorf("delete journal_entry: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("journal %s cannot be deleted or was not found", journalID)
+		var curStatus string
+		checkErr := tx.QueryRow(ctx, `SELECT status FROM journal_entries WHERE company_id = $1 AND id = $2`, cid, journalID).Scan(&curStatus)
+		if errors.Is(checkErr, pgx.ErrNoRows) {
+			return &ValidationError{Field: "journal_id", Message: fmt.Sprintf("jurnal %s tidak ditemukan pada perusahaan aktif", journalID), StatusCode: http.StatusNotFound}
+		}
+		return &ValidationError{Field: "status", Message: fmt.Sprintf("jurnal %s tidak dapat dihapus pada status %q", journalID, curStatus), StatusCode: http.StatusConflict}
 	}
 	return tx.Commit(ctx)
 }
@@ -288,7 +343,7 @@ func (r *PostgresJournalRepo) UpdateJournalStatus(
 		return fmt.Errorf("update journal status: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("journal %s not found", journalID)
+		return &ValidationError{Field: "journal_id", Message: fmt.Sprintf("jurnal %s tidak ditemukan pada perusahaan aktif", journalID), StatusCode: http.StatusNotFound}
 	}
 	return nil
 }

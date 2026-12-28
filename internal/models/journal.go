@@ -41,6 +41,8 @@ type JournalEntry struct {
 	RejectionReason string        `json:"rejection_reason,omitempty"`
 	ReversalOfID    *string       `json:"reversal_of_id,omitempty"`
 	CreatedByCode   string        `json:"created_by_code"`
+	TotalDebit      utils.Money   `json:"total_debit"`
+	TotalCredit     utils.Money   `json:"total_credit"`
 	Lines           []JournalLine `json:"lines,omitempty"`
 	CreatedAt       time.Time     `json:"created_at"`
 	UpdatedAt       time.Time     `json:"updated_at"`

@@ -251,7 +251,7 @@ func (c *ChangeRequestController) captureSnapshot(ctx context.Context, companyID
 		if err != nil {
 			return nil, "", err
 		}
-		if j.Status == models.JournalPosted || j.Status == models.JournalReversed {
+		if j.Status == models.JournalPosted || j.Status == models.JournalApprovedPosted || j.Status == models.JournalReversed {
 			return nil, "", fmt.Errorf("jurnal berstatus %s tidak dapat diubah/dihapus; gunakan reversal", j.Status)
 		}
 		return toMap(j), j.JournalNumber, nil
@@ -456,7 +456,7 @@ func (c *ChangeRequestController) applyApprovedChange(ctx context.Context, req *
 		if err != nil {
 			return err
 		}
-		if existing.Status == models.JournalPosted || existing.Status == models.JournalReversed {
+		if existing.Status == models.JournalPosted || existing.Status == models.JournalApprovedPosted || existing.Status == models.JournalReversed {
 			return fmt.Errorf("cannot update %s journal", existing.Status)
 		}
 		if v := strField(req.ProposedPayload, "journal_number"); v != "" {
