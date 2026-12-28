@@ -133,6 +133,35 @@ func (c *JournalController) UpdateDraft(w http.ResponseWriter, r *http.Request) 
 	models.WriteJSON(w, http.StatusOK, models.APIResponse{Success: true, Data: updated})
 }
 
+// DeleteDraft handles DELETE /api/v1/journals/{id}.
+func (c *JournalController) DeleteDraft(w http.ResponseWriter, r *http.Request) {
+	ac, ok := middleware.GetAuthContext(r.Context())
+	if !ok {
+		models.WriteJSON(w, http.StatusUnauthorized, models.APIResponse{Success: false, Error: "unauthorized"})
+		return
+	}
+	if c.svc == nil {
+		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "journal service not configured"})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if err := c.svc.DeleteDraft(r.Context(), ac.CompanyID, id, ac.Role, ac.UserCode); err != nil {
+		if strings.Contains(err.Error(), "forbidden:") {
+			models.WriteJSON(w, http.StatusForbidden, models.APIResponse{Success: false, Error: err.Error()})
+			return
+		}
+		writeMappedError(w, err, http.StatusBadRequest)
+		return
+	}
+	c.logMutation(r.Context(), ac, "journal.delete", id, map[string]any{
+		"role": ac.Role,
+	})
+	models.WriteJSON(w, http.StatusOK, models.APIResponse{
+		Success: true,
+		Data:    map[string]string{"id": id, "status": "deleted"},
+	})
+}
+
 // CreateDraft handles POST /api/v1/journals.
 func (c *JournalController) CreateDraft(w http.ResponseWriter, r *http.Request) {
 	ac, ok := middleware.GetAuthContext(r.Context())

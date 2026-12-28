@@ -223,6 +223,47 @@ func (r *PostgresJournalRepo) UpdateJournal(ctx context.Context, entry *models.J
 	return tx.Commit(ctx)
 }
 
+// DeleteJournal atomically deletes a non-posted journal along with its lines and approvals.
+func (r *PostgresJournalRepo) DeleteJournal(ctx context.Context, companyID, journalID string) error {
+	if r == nil || r.pool == nil {
+		return fmt.Errorf("postgres pool is not initialized")
+	}
+	if !utils.IsUUID(journalID) {
+		return newUUIDValidationError("journal_id", journalID)
+	}
+	cid := pgCompanyID(companyID)
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM journal_approvals
+		WHERE company_id = $1 AND journal_id = $2
+	`, cid, journalID); err != nil {
+		return fmt.Errorf("delete journal_approvals: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM journal_lines
+		WHERE company_id = $1 AND journal_id = $2
+	`, cid, journalID); err != nil {
+		return fmt.Errorf("delete journal_lines: %w", err)
+	}
+	tag, err := tx.Exec(ctx, `
+		DELETE FROM journal_entries
+		WHERE company_id = $1 AND id = $2
+		  AND status IN ('draft', 'rejected', 'pending_review')
+	`, cid, journalID)
+	if err != nil {
+		return fmt.Errorf("delete journal_entry: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("journal %s cannot be deleted or was not found", journalID)
+	}
+	return tx.Commit(ctx)
+}
+
 // UpdateJournalStatus updates a journal's status and optional rejection reason.
 func (r *PostgresJournalRepo) UpdateJournalStatus(
 	ctx context.Context,

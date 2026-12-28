@@ -205,6 +205,7 @@ func NewRouter(deps Dependencies) http.Handler {
 		mux.Handle("GET /api/v1/journals/{id}", withRoles(deps.JournalController.GetByID, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
 		mux.Handle("POST /api/v1/journals", withRoles(deps.JournalController.CreateDraft, models.RoleAdmin, models.RoleStaff))
 		mux.Handle("PUT /api/v1/journals/{id}", withRoles(deps.JournalController.UpdateDraft, models.RoleAdmin, models.RoleStaff))
+		mux.Handle("DELETE /api/v1/journals/{id}", withRoles(deps.JournalController.DeleteDraft, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
 		mux.Handle("POST /api/v1/journals/{id}/submit", withRoles(deps.JournalController.Submit, models.RoleAdmin, models.RoleStaff))
 		mux.Handle("POST /api/v1/journals/{id}/approve", withRoles(deps.JournalController.Approve, models.RoleAdmin, models.RoleSupervisor))
 		mux.Handle("POST /api/v1/journals/{id}/reverse", withRoles(deps.JournalController.Reverse, models.RoleAdmin))
@@ -213,6 +214,7 @@ func NewRouter(deps Dependencies) http.Handler {
 		mux.HandleFunc("GET /api/v1/journals/{id}", notImplemented("journals/detail"))
 		mux.HandleFunc("POST /api/v1/journals", notImplemented("journals/create"))
 		mux.HandleFunc("PUT /api/v1/journals/{id}", notImplemented("journals/update"))
+		mux.HandleFunc("DELETE /api/v1/journals/{id}", notImplemented("journals/delete"))
 		mux.HandleFunc("POST /api/v1/journals/{id}/submit", notImplemented("journals/submit"))
 		mux.HandleFunc("POST /api/v1/journals/{id}/approve", notImplemented("journals/approve"))
 		mux.HandleFunc("POST /api/v1/journals/{id}/reverse", notImplemented("journals/reverse"))
@@ -263,7 +265,16 @@ func NewRouter(deps Dependencies) http.Handler {
 		mux.Handle("GET /api/v1/accounts", withRoles(deps.SubledgerMasterController.ListAccounts, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff, models.RoleExecutive))
 		mux.Handle("POST /api/v1/accounts", adminOnly(deps.SubledgerMasterController.CreateAccount))
 		mux.Handle("GET /api/v1/parties", withRoles(deps.SubledgerMasterController.ListParties, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
-		mux.Handle("POST /api/v1/parties", adminOnly(deps.SubledgerMasterController.CreateParty))
+		mux.Handle("POST /api/v1/parties", middleware.FirebaseAuth(deps.Verifier)(middleware.RequireRoles(models.RoleAdmin, models.RoleStaff)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if ac, ok := middleware.GetAuthContext(r.Context()); ok && ac.Role == models.RoleStaff && !ac.HasScope(models.ScopeSales) && !ac.HasScope(models.ScopeProcurement) {
+				models.WriteJSON(w, http.StatusForbidden, models.APIResponse{
+					Success: false,
+					Error:   "insufficient scope permissions for creating party",
+				})
+				return
+			}
+			deps.SubledgerMasterController.CreateParty(w, r)
+		}))))
 		mux.Handle("PATCH /api/v1/parties/{id}", adminOnly(deps.SubledgerMasterController.UpdateParty))
 		mux.Handle("GET /api/v1/dimensions", withRoles(deps.SubledgerMasterController.ListDimensions, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
 		mux.Handle("POST /api/v1/dimensions", adminOnly(deps.SubledgerMasterController.CreateDimension))

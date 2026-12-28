@@ -75,6 +75,44 @@ type journalUpdater interface {
 	UpdateJournal(ctx context.Context, entry *models.JournalEntry) error
 }
 
+type journalDeleter interface {
+	DeleteJournal(ctx context.Context, companyID, journalID string) error
+}
+
+// DeleteDraft enforces role-based deletion rules:
+// - Staff: only own draft journals (blocked on pending_review, rejected, posted, reversed).
+// - Supervisor / Admin: non-posted journals (draft, rejected, pending_review); posted requires reversal.
+func (s *JournalService) DeleteDraft(
+	ctx context.Context,
+	companyID, journalID string,
+	actorRole models.Role,
+	actorCode string,
+) error {
+	if s == nil || s.repo == nil {
+		return fmt.Errorf("journal repository not configured")
+	}
+	deleter, ok := s.repo.(journalDeleter)
+	if !ok {
+		return fmt.Errorf("journal repository does not support deleting journals")
+	}
+	existing, err := s.repo.GetJournalByID(ctx, companyID, journalID)
+	if err != nil {
+		return err
+	}
+	if existing.Status == models.JournalPosted || existing.Status == models.JournalReversed {
+		return fmt.Errorf("cannot delete %s journal; use reversal instead", existing.Status)
+	}
+	if actorRole == models.RoleStaff {
+		if existing.Status != models.JournalDraft {
+			return fmt.Errorf("forbidden: staff can only delete draft journals")
+		}
+		if existing.CreatedByCode != "" && !strings.EqualFold(existing.CreatedByCode, actorCode) {
+			return fmt.Errorf("forbidden: staff can only delete their own draft journals")
+		}
+	}
+	return deleter.DeleteJournal(ctx, companyID, journalID)
+}
+
 // UpdateDraft updates a draft or rejected journal so staff can revise and resubmit it.
 func (s *JournalService) UpdateDraft(
 	ctx context.Context,

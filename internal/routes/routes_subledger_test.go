@@ -35,8 +35,15 @@ func TestSubledgerRoutesRBACAndScopes(t *testing.T) {
 		wantStatus int
 	}{
 		{
-			name:       "staff blocked from creating party (admin only)",
+			name:       "sales staff allowed past guard to create party (503 nil store)",
 			ac:         &models.AuthContext{CompanyID: "c1", Role: models.RoleStaff, Scopes: []models.Scope{models.ScopeSales}, Status: models.MemberStatusActive},
+			method:     http.MethodPost,
+			path:       "/api/v1/parties",
+			wantStatus: http.StatusServiceUnavailable,
+		},
+		{
+			name:       "treasury staff blocked from creating party",
+			ac:         &models.AuthContext{CompanyID: "c1", Role: models.RoleStaff, Scopes: []models.Scope{models.ScopeTreasury}, Status: models.MemberStatusActive},
 			method:     http.MethodPost,
 			path:       "/api/v1/parties",
 			wantStatus: http.StatusForbidden,
