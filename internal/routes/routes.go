@@ -202,13 +202,17 @@ func NewRouter(deps Dependencies) http.Handler {
 	}
 	if deps.JournalController != nil {
 		mux.Handle("GET /api/v1/journals", withRoles(deps.JournalController.List, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
+		mux.Handle("GET /api/v1/journals/{id}", withRoles(deps.JournalController.GetByID, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
 		mux.Handle("POST /api/v1/journals", withRoles(deps.JournalController.CreateDraft, models.RoleAdmin, models.RoleStaff))
+		mux.Handle("PUT /api/v1/journals/{id}", withRoles(deps.JournalController.UpdateDraft, models.RoleAdmin, models.RoleStaff))
 		mux.Handle("POST /api/v1/journals/{id}/submit", withRoles(deps.JournalController.Submit, models.RoleAdmin, models.RoleStaff))
 		mux.Handle("POST /api/v1/journals/{id}/approve", withRoles(deps.JournalController.Approve, models.RoleAdmin, models.RoleSupervisor))
 		mux.Handle("POST /api/v1/journals/{id}/reverse", withRoles(deps.JournalController.Reverse, models.RoleAdmin))
 	} else {
 		mux.HandleFunc("GET /api/v1/journals", notImplemented("journals/list"))
+		mux.HandleFunc("GET /api/v1/journals/{id}", notImplemented("journals/detail"))
 		mux.HandleFunc("POST /api/v1/journals", notImplemented("journals/create"))
+		mux.HandleFunc("PUT /api/v1/journals/{id}", notImplemented("journals/update"))
 		mux.HandleFunc("POST /api/v1/journals/{id}/submit", notImplemented("journals/submit"))
 		mux.HandleFunc("POST /api/v1/journals/{id}/approve", notImplemented("journals/approve"))
 		mux.HandleFunc("POST /api/v1/journals/{id}/reverse", notImplemented("journals/reverse"))

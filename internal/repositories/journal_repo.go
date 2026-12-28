@@ -158,6 +158,71 @@ func (r *PostgresJournalRepo) CreateJournal(ctx context.Context, entry *models.J
 	return tx.Commit(ctx)
 }
 
+// UpdateJournal atomically updates a draft/rejected journal header and replaces its lines.
+func (r *PostgresJournalRepo) UpdateJournal(ctx context.Context, entry *models.JournalEntry) error {
+	if r == nil || r.pool == nil {
+		return fmt.Errorf("postgres pool is not initialized")
+	}
+	if !utils.IsUUID(entry.ID) {
+		return newUUIDValidationError("journal_id", entry.ID)
+	}
+	if !utils.IsUUID(entry.PeriodID) {
+		return newUUIDValidationError("period_id", entry.PeriodID)
+	}
+	for i := range entry.Lines {
+		if !utils.IsUUID(entry.Lines[i].AccountID) {
+			return newUUIDValidationError(fmt.Sprintf("lines[%d].account_id", i), entry.Lines[i].AccountID)
+		}
+	}
+
+	cid := pgCompanyID(entry.CompanyID)
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	err = tx.QueryRow(ctx, `
+		UPDATE journal_entries
+		SET period_id = $3,
+		    journal_number = $4,
+		    entry_date = $5,
+		    description = $6,
+		    updated_at = NOW()
+		WHERE company_id = $1 AND id = $2
+		  AND status IN ('draft', 'rejected')
+		RETURNING updated_at
+	`, cid, entry.ID, entry.PeriodID, entry.JournalNumber, entry.EntryDate, entry.Description,
+	).Scan(&entry.UpdatedAt)
+	if err != nil {
+		return fmt.Errorf("update journal_entry %s: %w", entry.ID, err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM journal_lines
+		WHERE company_id = $1 AND journal_id = $2
+	`, cid, entry.ID); err != nil {
+		return fmt.Errorf("clear journal_lines: %w", err)
+	}
+
+	for i := range entry.Lines {
+		l := &entry.Lines[i]
+		l.CompanyID = entry.CompanyID
+		l.JournalID = entry.ID
+		err = tx.QueryRow(ctx, `
+			INSERT INTO journal_lines (company_id, journal_id, account_id, description, debit, credit)
+			VALUES ($1, $2, $3, $4, $5::numeric(18,2), $6::numeric(18,2))
+			RETURNING id
+		`, cid, l.JournalID, l.AccountID, l.Description, l.Debit.String(), l.Credit.String(),
+		).Scan(&l.ID)
+		if err != nil {
+			return fmt.Errorf("insert journal_line[%d]: %w", i, err)
+		}
+	}
+
+	return tx.Commit(ctx)
+}
+
 // UpdateJournalStatus updates a journal's status and optional rejection reason.
 func (r *PostgresJournalRepo) UpdateJournalStatus(
 	ctx context.Context,

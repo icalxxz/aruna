@@ -48,8 +48,9 @@ func (c *JournalController) logMutation(ctx context.Context, ac *models.AuthCont
 }
 
 type approvalDecisionRequest struct {
-	Decision models.ApprovalDecision `json:"decision"`
-	Reason   string                  `json:"reason"`
+	Decision   models.ApprovalDecision `json:"decision"`
+	Reason     string                  `json:"reason"`
+	ReviewNote string                  `json:"review_note"`
 }
 
 type reverseJournalRequest struct {
@@ -73,6 +74,63 @@ func (c *JournalController) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	models.WriteJSON(w, http.StatusOK, models.APIResponse{Success: true, Data: entries})
+}
+
+// GetByID handles GET /api/v1/journals/{id}.
+func (c *JournalController) GetByID(w http.ResponseWriter, r *http.Request) {
+	ac, ok := middleware.GetAuthContext(r.Context())
+	if !ok {
+		models.WriteJSON(w, http.StatusUnauthorized, models.APIResponse{Success: false, Error: "unauthorized"})
+		return
+	}
+	if c.svc == nil {
+		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "journal service not configured"})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	entry, err := c.svc.GetByID(r.Context(), ac.CompanyID, id)
+	if err != nil {
+		writeMappedError(w, err, http.StatusNotFound)
+		return
+	}
+	models.WriteJSON(w, http.StatusOK, models.APIResponse{Success: true, Data: entry})
+}
+
+// UpdateDraft handles PUT /api/v1/journals/{id} for revising draft/rejected journals.
+func (c *JournalController) UpdateDraft(w http.ResponseWriter, r *http.Request) {
+	ac, ok := middleware.GetAuthContext(r.Context())
+	if !ok {
+		models.WriteJSON(w, http.StatusUnauthorized, models.APIResponse{Success: false, Error: "unauthorized"})
+		return
+	}
+	if c.svc == nil {
+		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "journal service not configured"})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	var entry models.JournalEntry
+	if err := json.NewDecoder(r.Body).Decode(&entry); err != nil {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "invalid JSON body"})
+		return
+	}
+	entry.ID = id
+	entry.CompanyID = ac.CompanyID
+
+	updated, err := c.svc.UpdateDraft(r.Context(), &entry, ac.Role, ac.UserCode)
+	if err != nil {
+		if strings.Contains(err.Error(), "forbidden:") {
+			models.WriteJSON(w, http.StatusForbidden, models.APIResponse{Success: false, Error: err.Error()})
+			return
+		}
+		writeMappedError(w, err, http.StatusBadRequest)
+		return
+	}
+	c.logMutation(r.Context(), ac, "journal.update_draft", id, map[string]any{
+		"journal_number": updated.JournalNumber,
+		"period_id":      updated.PeriodID,
+		"status":         updated.Status,
+	})
+	models.WriteJSON(w, http.StatusOK, models.APIResponse{Success: true, Data: updated})
 }
 
 // CreateDraft handles POST /api/v1/journals.
@@ -137,23 +195,30 @@ func (c *JournalController) Approve(w http.ResponseWriter, r *http.Request) {
 		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "invalid JSON body"})
 		return
 	}
+	note := strings.TrimSpace(req.Reason)
+	if note == "" {
+		note = strings.TrimSpace(req.ReviewNote)
+	}
 
-	newStatus, err := c.svc.DecideApproval(r.Context(), ac.CompanyID, id, ac.Role, ac.UserCode, req.Decision, req.Reason)
+	newStatus, err := c.svc.DecideApproval(r.Context(), ac.CompanyID, id, ac.Role, ac.UserCode, req.Decision, note)
 	if err != nil {
 		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: err.Error()})
 		return
 	}
 	c.logMutation(r.Context(), ac, "journal.approval_decision", id, map[string]any{
-		"role":     ac.Role,
-		"decision": req.Decision,
-		"status":   newStatus,
-		"reason":   req.Reason,
+		"role":        ac.Role,
+		"decision":    req.Decision,
+		"status":      newStatus,
+		"reason":      note,
+		"review_note": note,
 	})
 	models.WriteJSON(w, http.StatusOK, models.APIResponse{
 		Success: true,
 		Data: map[string]any{
-			"journal_id": id,
-			"status":     newStatus,
+			"journal_id":  id,
+			"status":      newStatus,
+			"reviewed_by": ac.UserCode,
+			"review_note": note,
 		},
 	})
 }

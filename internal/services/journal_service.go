@@ -63,6 +63,59 @@ func (s *JournalService) List(ctx context.Context, companyID string) ([]models.J
 	return s.repo.ListJournals(ctx, companyID)
 }
 
+// GetByID returns a single journal header with its lines scoped to companyID.
+func (s *JournalService) GetByID(ctx context.Context, companyID, journalID string) (*models.JournalEntry, error) {
+	if s == nil || s.repo == nil {
+		return nil, fmt.Errorf("journal repository not configured")
+	}
+	return s.repo.GetJournalByID(ctx, companyID, journalID)
+}
+
+type journalUpdater interface {
+	UpdateJournal(ctx context.Context, entry *models.JournalEntry) error
+}
+
+// UpdateDraft updates a draft or rejected journal so staff can revise and resubmit it.
+func (s *JournalService) UpdateDraft(
+	ctx context.Context,
+	entry *models.JournalEntry,
+	actorRole models.Role,
+	actorCode string,
+) (*models.JournalEntry, error) {
+	if s == nil || s.repo == nil {
+		return nil, fmt.Errorf("journal repository not configured")
+	}
+	updater, ok := s.repo.(journalUpdater)
+	if !ok {
+		return nil, fmt.Errorf("journal repository does not support draft updates")
+	}
+	if entry == nil || strings.TrimSpace(entry.ID) == "" || strings.TrimSpace(entry.CompanyID) == "" || strings.TrimSpace(entry.PeriodID) == "" {
+		return nil, fmt.Errorf("company_id, journal_id, and period_id are required")
+	}
+	existing, err := s.repo.GetJournalByID(ctx, entry.CompanyID, entry.ID)
+	if err != nil {
+		return nil, err
+	}
+	if existing.Status != models.JournalDraft && existing.Status != models.JournalRejected {
+		return nil, fmt.Errorf("cannot edit journal with status %q", existing.Status)
+	}
+	if actorRole == models.RoleStaff && existing.CreatedByCode != "" && !strings.EqualFold(existing.CreatedByCode, actorCode) {
+		return nil, fmt.Errorf("forbidden: staff can only edit their own journal entries")
+	}
+	if _, _, err := ValidateBalancedLines(entry.Lines); err != nil {
+		return nil, err
+	}
+	entry.Status = existing.Status
+	entry.RejectionReason = existing.RejectionReason
+	entry.CreatedByCode = existing.CreatedByCode
+	entry.CreatedAt = existing.CreatedAt
+	entry.UpdatedAt = time.Now().UTC()
+	if err := updater.UpdateJournal(ctx, entry); err != nil {
+		return nil, err
+	}
+	return entry, nil
+}
+
 // CreateDraft validates basic fields and stores a journal in draft status.
 func (s *JournalService) CreateDraft(ctx context.Context, entry *models.JournalEntry) error {
 	if s == nil || s.repo == nil {
