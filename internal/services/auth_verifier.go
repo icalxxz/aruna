@@ -39,6 +39,18 @@ type VerifiedIdentity struct {
 	Email string
 }
 
+// wrapVerifyTokenError classifies Firebase Admin SDK verification errors using sentinel errors
+// so middleware and controllers can return structured 401 codes and non-sensitive logs.
+func wrapVerifyTokenError(err error) error {
+	if auth.IsIDTokenExpired(err) {
+		return fmt.Errorf("%w: %v", middleware.ErrTokenExpired, err)
+	}
+	if auth.IsIDTokenRevoked(err) {
+		return fmt.Errorf("%w: %v", middleware.ErrTokenRevoked, err)
+	}
+	return fmt.Errorf("%w: %v", middleware.ErrTokenInvalid, err)
+}
+
 // VerifyIDToken verifies a raw Firebase ID token and returns basic identity claims.
 // Used by bootstrap and join endpoints where the user may not yet be an active member.
 func (v *FirebaseTokenVerifier) VerifyIDToken(ctx context.Context, idToken string) (*VerifiedIdentity, error) {
@@ -47,7 +59,7 @@ func (v *FirebaseTokenVerifier) VerifyIDToken(ctx context.Context, idToken strin
 	}
 	decoded, err := v.authClient.VerifyIDToken(ctx, idToken)
 	if err != nil {
-		return nil, fmt.Errorf("verify firebase ID token: %w", err)
+		return nil, wrapVerifyTokenError(err)
 	}
 	email, _ := decoded.Claims["email"].(string)
 	return &VerifiedIdentity{
@@ -63,7 +75,7 @@ func (v *FirebaseTokenVerifier) VerifyAndResolve(ctx context.Context, idToken st
 	}
 	decoded, err := v.authClient.VerifyIDToken(ctx, idToken)
 	if err != nil {
-		return nil, fmt.Errorf("verify firebase ID token: %w", err)
+		return nil, wrapVerifyTokenError(err)
 	}
 
 	if v.cache != nil {
@@ -74,7 +86,10 @@ func (v *FirebaseTokenVerifier) VerifyAndResolve(ctx context.Context, idToken st
 
 	member, err := v.memberRepo.GetMemberByUID(ctx, decoded.UID)
 	if err != nil {
-		return nil, err
+		if strings.Contains(strings.ToLower(err.Error()), "member not found") {
+			return nil, fmt.Errorf("%w: %v", middleware.ErrMemberNotFound, err)
+		}
+		return nil, fmt.Errorf("%w: %v", middleware.ErrMemberLookup, err)
 	}
 
 	email := strings.ToLower(strings.TrimSpace(member.Email))

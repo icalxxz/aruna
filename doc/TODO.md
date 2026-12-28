@@ -152,6 +152,14 @@
 - [x] `internal/routes/routes_subledger_test.go` — unit test RBAC & *scope* di level router untuk seluruh domain sub-ledger (**PASS**).
 - [x] `internal/repositories/subledger_integration_test.go` (build tag `integration`) — uji integrasi live di Supabase PostgreSQL: verifikasi RLS aktif pada seluruh 14 tabel sub-ledger + alur *end-to-end* master data, dokumen + lines, alokasi pembayaran + guard *over-allocation*, rekonsiliasi bank + guard duplikasi, aset tetap + penyusutan, dan lampiran (**PASS**).
 
+### 17. Audit & Perbaikan Autentikasi Sub-Ledger, Structured 401 & Alur Refresh Token
+- [x] Verifikasi seluruh route Sub-Ledger (`parties`, `documents`, `attachments`, `payments`, `bank-accounts`, `bank-transactions`, `reconciliations`, `fixed-assets`, `depreciations`) menggunakan chain middleware `FirebaseAuth` yang konsisten dengan endpoint lain dan tidak pernah memicu OTP/Resend.
+- [x] Verifikasi gate OTP (`aruna_session` cookie HttpOnly, TTL 7 hari) hanya berlaku di `GET /api/v1/auth/me` saat rehidrasi sesi/login awal sehingga refresh Firebase ID token (1 jam) tidak memicu ulang pengiriman OTP email; `GET /api/v1/auth/otp/status` bersifat *read-only*.
+- [x] `internal/middleware/auth.go` — tambah sentinel error (`ErrTokenExpired`, `ErrTokenRevoked`, `ErrTokenInvalid`, `ErrMemberNotFound`, `ErrMemberLookup`), `ExtractBearerToken()` (case-insensitive `Bearer` + deteksi header hilang/malformed/kosong), `ClassifyAuthError()` (response terstruktur `TOKEN_EXPIRED`, `TOKEN_REVOKED`, `MISSING_TOKEN`, `MALFORMED_AUTH_HEADER`, `EMPTY_TOKEN`, `UNAUTHORIZED`, `MEMBER_NOT_FOUND`, `AUTH_BACKEND_ERROR`, `MEMBER_INACTIVE`), dan `SanitizeAuthError()` untuk logging backend non-sensitif (tanpa mencetak token/secret).
+- [x] `internal/services/auth_verifier.go` — tambah `wrapVerifyTokenError()` memakai `auth.IsIDTokenExpired()` / `auth.IsIDTokenRevoked()` serta pemisahan error lookup Firestore (`ErrMemberNotFound` / `ErrMemberLookup`) agar kegagalan DB/Firestore tidak lagi tersamarkan sebagai `401 invalid or expired token`.
+- [x] `internal/controllers/auth_controller.go` — samakan `authenticateRaw()` agar memakai `middleware.ExtractBearerToken()`, `middleware.ClassifyAuthError()`, dan `middleware.SanitizeAuthError()` sehingga `/api/v1/auth/*` dan seluruh endpoint Sub-Ledger memiliki format error 401 dan logging yang konsisten.
+- [x] `internal/middleware/auth_test.go` — perluas unit test untuk seluruh kode error terstruktur (`401`/`403`/`503`), header `bearer` case-insensitive, serta sanitasi token pada log (**PASS**).
+
 ---
 
 ## Pekerjaan Selanjutnya (`[ ]`)

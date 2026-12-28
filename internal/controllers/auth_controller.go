@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -1069,23 +1070,22 @@ func validateNewPassword(password string) error {
 }
 
 func (c *AuthController) authenticateRaw(w http.ResponseWriter, r *http.Request) (*services.VerifiedIdentity, bool) {
-	header := strings.TrimSpace(r.Header.Get("Authorization"))
-	if !strings.HasPrefix(header, "Bearer ") {
-		models.WriteJSON(w, http.StatusUnauthorized, models.APIResponse{Success: false, Error: "missing or invalid Authorization Bearer header"})
-		return nil, false
-	}
-	token := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
-	if token == "" {
-		models.WriteJSON(w, http.StatusUnauthorized, models.APIResponse{Success: false, Error: "empty Firebase ID token"})
+	token, code, errMsg, ok := middleware.ExtractBearerToken(r)
+	if !ok {
+		log.Printf("auth: %s %s rejected status=%d code=%s", r.Method, r.URL.Path, http.StatusUnauthorized, code)
+		models.WriteJSON(w, http.StatusUnauthorized, models.APIResponse{Success: false, Code: code, Error: errMsg})
 		return nil, false
 	}
 	if c.verifier == nil {
-		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "auth verifier not configured"})
+		log.Printf("auth: %s %s rejected status=%d code=AUTH_NOT_CONFIGURED", r.Method, r.URL.Path, http.StatusServiceUnavailable)
+		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Code: "AUTH_NOT_CONFIGURED", Error: "auth verifier not configured"})
 		return nil, false
 	}
 	id, err := c.verifier.VerifyIDToken(r.Context(), token)
 	if err != nil {
-		models.WriteJSON(w, http.StatusUnauthorized, models.APIResponse{Success: false, Error: "invalid or expired token"})
+		status, errCode, publicMsg, reason := middleware.ClassifyAuthError(err)
+		log.Printf("auth: %s %s rejected status=%d code=%s reason=%s detail=%q", r.Method, r.URL.Path, status, errCode, reason, middleware.SanitizeAuthError(err, token))
+		models.WriteJSON(w, status, models.APIResponse{Success: false, Code: errCode, Error: publicMsg})
 		return nil, false
 	}
 	return id, true
