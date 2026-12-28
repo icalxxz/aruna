@@ -128,8 +128,21 @@ func (c *MemberController) ApproveMemberByEmail(w http.ResponseWriter, r *http.R
 		scopes = []models.Scope{}
 	}
 	roleScope := existing.RoleScope
-	if roleScope == "" && req.Role != models.RoleAdmin {
-		roleScope = models.RoleScopeViewer
+	hasExplicitDelegation := strings.TrimSpace(existing.RoleID) != "" || len(existing.Permissions) > 0
+	if req.Role == models.RoleAdmin {
+		if roleScope == "" {
+			roleScope = models.RoleScopeOwner
+		}
+	} else if req.Role == models.RoleSupervisor {
+		if roleScope == "" || (roleScope == models.RoleScopeViewer && !hasExplicitDelegation) {
+			roleScope = models.RoleScopeDivisionAdmin
+		}
+	} else if req.Role == models.RoleStaff {
+		if len(scopes) > 0 && (roleScope == "" || (roleScope == models.RoleScopeViewer && !hasExplicitDelegation)) {
+			roleScope = models.RoleScopeMaker
+		} else if roleScope == "" {
+			roleScope = models.RoleScopeViewer
+		}
 	}
 	member := models.CompanyMember{
 		CompanyID:        ac.CompanyID,
