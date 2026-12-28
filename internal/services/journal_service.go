@@ -110,6 +110,9 @@ func (s *JournalService) DeleteDraft(
 			return fmt.Errorf("forbidden: staff can only delete their own draft journals")
 		}
 	}
+	if actorRole == models.RoleSupervisor {
+		return fmt.Errorf("forbidden: supervisor delete requires admin approval via /api/v1/change-requests")
+	}
 	return deleter.DeleteJournal(ctx, companyID, journalID)
 }
 

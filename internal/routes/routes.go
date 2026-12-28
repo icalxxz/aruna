@@ -37,6 +37,7 @@ type Dependencies struct {
 	SubledgerDocController      *controllers.SubledgerDocController
 	SubledgerTreasuryController *controllers.SubledgerTreasuryController
 	SubledgerAssetController    *controllers.SubledgerAssetController
+	ChangeRequestController     *controllers.ChangeRequestController
 	EnterpriseController        *controllers.EnterpriseController
 }
 
@@ -324,6 +325,13 @@ func NewRouter(deps Dependencies) http.Handler {
 		mux.Handle("POST /api/v1/fixed-assets", withRolesAndStaffScope(deps.SubledgerAssetController.CreateFixedAsset, models.ScopeAssets, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
 		mux.Handle("GET /api/v1/fixed-assets/{id}/depreciations", withRolesAndStaffScope(deps.SubledgerAssetController.ListDepreciationEntries, models.ScopeAssets, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
 		mux.Handle("POST /api/v1/fixed-assets/{id}/depreciations", withRolesAndStaffScope(deps.SubledgerAssetController.CreateDepreciationEntry, models.ScopeAssets, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
+	}
+
+	// Supervisor Edit/Delete Change Requests (PENDING_ADMIN_APPROVAL)
+	if deps.ChangeRequestController != nil {
+		mux.Handle("POST /api/v1/change-requests", withRoles(deps.ChangeRequestController.Submit, models.RoleAdmin, models.RoleSupervisor))
+		mux.Handle("GET /api/v1/change-requests", withRoles(deps.ChangeRequestController.List, models.RoleAdmin, models.RoleSupervisor))
+		mux.Handle("POST /api/v1/change-requests/{id}/review", adminOnly(deps.ChangeRequestController.Review))
 	}
 
 	// Enterprise Expansion v2.0 (Operating Mode, Delegated RBAC Queue, Checklists, AI Tracer & Executive Dashboard)

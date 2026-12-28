@@ -86,6 +86,19 @@ func (r *PostgresSubledgerMasterRepo) UpdateParty(ctx context.Context, p *models
 	return nil
 }
 
+func (r *PostgresSubledgerMasterRepo) DeleteParty(ctx context.Context, companyID, partyID string) error {
+	tag, err := r.pool.Exec(ctx, `
+		DELETE FROM parties WHERE company_id = $1 AND id = $2
+	`, pgCompanyID(companyID), partyID)
+	if err != nil {
+		return fmt.Errorf("delete party: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("party not found")
+	}
+	return nil
+}
+
 // --- Dimensions ---
 
 func (r *PostgresSubledgerMasterRepo) ListDimensions(ctx context.Context, companyID, dimType string) ([]models.Dimension, error) {

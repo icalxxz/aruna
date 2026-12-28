@@ -190,7 +190,7 @@ func (r *PostgresJournalRepo) UpdateJournal(ctx context.Context, entry *models.J
 		    description = $6,
 		    updated_at = NOW()
 		WHERE company_id = $1 AND id = $2
-		  AND status IN ('draft', 'rejected')
+		  AND status IN ('draft', 'rejected', 'pending_review')
 		RETURNING updated_at
 	`, cid, entry.ID, entry.PeriodID, entry.JournalNumber, entry.EntryDate, entry.Description,
 	).Scan(&entry.UpdatedAt)

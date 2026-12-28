@@ -220,6 +220,63 @@ func (r *PostgresSubledgerOpsRepo) UpdateDocumentStatus(ctx context.Context, com
 	return nil
 }
 
+func (r *PostgresSubledgerOpsRepo) UpdateDocument(ctx context.Context, d *models.Document) error {
+	if !utils.IsUUID(d.ID) {
+		return newUUIDValidationError("document_id", d.ID)
+	}
+	cid := pgCompanyID(d.CompanyID)
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	tag, err := tx.Exec(ctx, `
+		UPDATE documents
+		SET doc_number = COALESCE(NULLIF($3,''), doc_number),
+		    issue_date = COALESCE(NULLIF($4,'')::date, issue_date),
+		    due_date = COALESCE(NULLIF($5,'')::date, due_date),
+		    subtotal = $6::numeric,
+		    tax_amount = $7::numeric,
+		    total_amount = $8::numeric,
+		    status = COALESCE(NULLIF($9,''), status),
+		    updated_at = NOW()
+		WHERE company_id = $1 AND id = $2
+	`, cid, d.ID, d.DocNumber, d.IssueDate, d.DueDate,
+		d.Subtotal.String(), d.TaxAmount.String(), d.TotalAmount.String(), d.Status)
+	if err != nil {
+		return fmt.Errorf("update document: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("document not found")
+	}
+	return tx.Commit(ctx)
+}
+
+func (r *PostgresSubledgerOpsRepo) DeleteDocument(ctx context.Context, companyID, docID string) error {
+	if !utils.IsUUID(docID) {
+		return newUUIDValidationError("document_id", docID)
+	}
+	cid := pgCompanyID(companyID)
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `DELETE FROM document_lines WHERE company_id = $1 AND document_id = $2`, cid, docID); err != nil {
+		return fmt.Errorf("delete document lines: %w", err)
+	}
+	tag, err := tx.Exec(ctx, `DELETE FROM documents WHERE company_id = $1 AND id = $2`, cid, docID)
+	if err != nil {
+		return fmt.Errorf("delete document: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("document not found")
+	}
+	return tx.Commit(ctx)
+}
+
 // --- Attachments ---
 
 func (r *PostgresSubledgerOpsRepo) ListAttachments(ctx context.Context, companyID, entityType, entityID string) ([]models.Attachment, error) {
@@ -329,6 +386,73 @@ func (r *PostgresSubledgerOpsRepo) CreatePayment(ctx context.Context, p *models.
 		) RETURNING id, created_at
 	`, p.CompanyID, p.PartyID, p.JournalID, p.Direction, p.PaymentNumber, p.PaymentDate,
 		p.Method, p.Amount.String(), p.Currency, p.Reference, p.CreatedByCode).Scan(&p.ID, &p.CreatedAt)
+}
+
+func (r *PostgresSubledgerOpsRepo) GetPaymentByID(ctx context.Context, companyID, paymentID string) (*models.Payment, error) {
+	if !utils.IsUUID(paymentID) {
+		return nil, newUUIDValidationError("payment_id", paymentID)
+	}
+	var p models.Payment
+	var amtStr string
+	err := r.pool.QueryRow(ctx, `
+		SELECT id, company_id, party_id, journal_id, direction, payment_number, payment_date::text,
+			method, amount::text, currency, COALESCE(reference,''), created_by_code, created_at
+		FROM payments WHERE company_id = $1 AND id = $2
+	`, pgCompanyID(companyID), paymentID).Scan(&p.ID, &p.CompanyID, &p.PartyID, &p.JournalID, &p.Direction, &p.PaymentNumber,
+		&p.PaymentDate, &p.Method, &amtStr, &p.Currency, &p.Reference, &p.CreatedByCode, &p.CreatedAt)
+	if err != nil {
+		return nil, fmt.Errorf("payment not found: %w", err)
+	}
+	if p.Amount, err = scanMoneyStr(amtStr); err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+func (r *PostgresSubledgerOpsRepo) UpdatePayment(ctx context.Context, p *models.Payment) error {
+	if !utils.IsUUID(p.ID) {
+		return newUUIDValidationError("payment_id", p.ID)
+	}
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE payments
+		SET payment_number = COALESCE(NULLIF($3,''), payment_number),
+		    payment_date = COALESCE(NULLIF($4,'')::date, payment_date),
+		    method = COALESCE(NULLIF($5,''), method),
+		    amount = $6::numeric,
+		    reference = NULLIF($7,'')
+		WHERE company_id = $1 AND id = $2
+	`, pgCompanyID(p.CompanyID), p.ID, p.PaymentNumber, p.PaymentDate, p.Method, p.Amount.String(), p.Reference)
+	if err != nil {
+		return fmt.Errorf("update payment: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("payment not found")
+	}
+	return nil
+}
+
+func (r *PostgresSubledgerOpsRepo) DeletePayment(ctx context.Context, companyID, paymentID string) error {
+	if !utils.IsUUID(paymentID) {
+		return newUUIDValidationError("payment_id", paymentID)
+	}
+	cid := pgCompanyID(companyID)
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `DELETE FROM payment_allocations WHERE company_id = $1 AND payment_id = $2`, cid, paymentID); err != nil {
+		return fmt.Errorf("delete payment allocations: %w", err)
+	}
+	tag, err := tx.Exec(ctx, `DELETE FROM payments WHERE company_id = $1 AND id = $2`, cid, paymentID)
+	if err != nil {
+		return fmt.Errorf("delete payment: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("payment not found")
+	}
+	return tx.Commit(ctx)
 }
 
 func (r *PostgresSubledgerOpsRepo) CreatePaymentAllocation(ctx context.Context, alloc *models.PaymentAllocation) error {
@@ -615,6 +739,54 @@ func (r *PostgresSubledgerOpsRepo) CreateFixedAsset(ctx context.Context, fa *mod
 	`, fa.CompanyID, fa.AssetAccountID, fa.ExpenseAccountID, fa.AccumDeprAccountID,
 		fa.AssetCode, fa.Name, fa.AcquisitionDate, fa.AcquisitionCost.String(), fa.SalvageValue.String(),
 		fa.UsefulLifeMonths, fa.Method, fa.Status).Scan(&fa.ID, &fa.CreatedAt)
+}
+
+func (r *PostgresSubledgerOpsRepo) UpdateFixedAsset(ctx context.Context, fa *models.FixedAsset) error {
+	if !utils.IsUUID(fa.ID) {
+		return newUUIDValidationError("fixed_asset_id", fa.ID)
+	}
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE fixed_assets
+		SET asset_code = COALESCE(NULLIF($3,''), asset_code),
+		    name = COALESCE(NULLIF($4,''), name),
+		    acquisition_cost = $5::numeric,
+		    salvage_value = $6::numeric,
+		    useful_life_months = $7,
+		    status = COALESCE(NULLIF($8,''), status)
+		WHERE company_id = $1 AND id = $2
+	`, pgCompanyID(fa.CompanyID), fa.ID, fa.AssetCode, fa.Name,
+		fa.AcquisitionCost.String(), fa.SalvageValue.String(), fa.UsefulLifeMonths, fa.Status)
+	if err != nil {
+		return fmt.Errorf("update fixed asset: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("fixed asset not found")
+	}
+	return nil
+}
+
+func (r *PostgresSubledgerOpsRepo) DeleteFixedAsset(ctx context.Context, companyID, assetID string) error {
+	if !utils.IsUUID(assetID) {
+		return newUUIDValidationError("fixed_asset_id", assetID)
+	}
+	cid := pgCompanyID(companyID)
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `DELETE FROM depreciation_entries WHERE company_id = $1 AND fixed_asset_id = $2`, cid, assetID); err != nil {
+		return fmt.Errorf("delete depreciation entries: %w", err)
+	}
+	tag, err := tx.Exec(ctx, `DELETE FROM fixed_assets WHERE company_id = $1 AND id = $2`, cid, assetID)
+	if err != nil {
+		return fmt.Errorf("delete fixed asset: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("fixed asset not found")
+	}
+	return tx.Commit(ctx)
 }
 
 func (r *PostgresSubledgerOpsRepo) ListDepreciationEntries(ctx context.Context, companyID, fixedAssetID string) ([]models.DepreciationEntry, error) {
