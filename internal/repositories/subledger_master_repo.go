@@ -227,7 +227,7 @@ func (r *PostgresSubledgerMasterRepo) CreateFXRate(ctx context.Context, fx *mode
 // --- Fiscal Periods ---
 
 func (r *PostgresSubledgerMasterRepo) ListPeriods(ctx context.Context, companyID, status string) ([]models.FiscalPeriod, error) {
-	query := `SELECT id, company_id, name, start_date::text, end_date::text, status
+	query := `SELECT id, company_id, name, COALESCE(period_type,'MONTHLY'), start_date::text, end_date::text, status
 		FROM fiscal_periods WHERE company_id = $1`
 	args := []any{pgCompanyID(companyID)}
 	if status != "" {
@@ -245,12 +245,36 @@ func (r *PostgresSubledgerMasterRepo) ListPeriods(ctx context.Context, companyID
 	out := []models.FiscalPeriod{}
 	for rows.Next() {
 		var p models.FiscalPeriod
-		if err := rows.Scan(&p.ID, &p.CompanyID, &p.Name, &p.StartDate, &p.EndDate, &p.Status); err != nil {
+		if err := rows.Scan(&p.ID, &p.CompanyID, &p.Name, &p.PeriodType, &p.StartDate, &p.EndDate, &p.Status); err != nil {
 			return nil, fmt.Errorf("scan fiscal_period: %w", err)
 		}
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+func (r *PostgresSubledgerMasterRepo) GetPeriodByID(ctx context.Context, companyID, periodID string) (*models.FiscalPeriod, error) {
+	var p models.FiscalPeriod
+	err := r.pool.QueryRow(ctx, `
+		SELECT id, company_id, name, COALESCE(period_type,'MONTHLY'), start_date::text, end_date::text, status
+		FROM fiscal_periods WHERE company_id = $1 AND id = $2
+	`, pgCompanyID(companyID), periodID).Scan(&p.ID, &p.CompanyID, &p.Name, &p.PeriodType, &p.StartDate, &p.EndDate, &p.Status)
+	if err != nil {
+		return nil, fmt.Errorf("fiscal period not found: %w", err)
+	}
+	return &p, nil
+}
+
+func (r *PostgresSubledgerMasterRepo) CountPeriodUsage(ctx context.Context, companyID, periodID string) (int, error) {
+	cid := pgCompanyID(companyID)
+	var jCount, dCount int
+	if err := r.pool.QueryRow(ctx, `SELECT COUNT(*) FROM journal_entries WHERE company_id = $1 AND period_id = $2`, cid, periodID).Scan(&jCount); err != nil {
+		return 0, fmt.Errorf("count period journals: %w", err)
+	}
+	if err := r.pool.QueryRow(ctx, `SELECT COUNT(*) FROM documents WHERE company_id = $1 AND period_id = $2`, cid, periodID).Scan(&dCount); err != nil {
+		return 0, fmt.Errorf("count period documents: %w", err)
+	}
+	return jCount + dCount, nil
 }
 
 func (r *PostgresSubledgerMasterRepo) CreatePeriod(ctx context.Context, p *models.FiscalPeriod) error {
@@ -259,11 +283,47 @@ func (r *PostgresSubledgerMasterRepo) CreatePeriod(ctx context.Context, p *model
 		return err
 	}
 	p.CompanyID = cid
+	if p.PeriodType == "" {
+		p.PeriodType = models.PeriodTypeMonthly
+	}
 	return r.pool.QueryRow(ctx, `
-		INSERT INTO fiscal_periods (company_id, name, start_date, end_date, status)
-		VALUES ($1, $2, $3::date, $4::date, $5)
+		INSERT INTO fiscal_periods (company_id, name, period_type, start_date, end_date, status)
+		VALUES ($1, $2, $3, $4::date, $5::date, $6)
 		RETURNING id
-	`, p.CompanyID, p.Name, p.StartDate, p.EndDate, p.Status).Scan(&p.ID)
+	`, p.CompanyID, p.Name, p.PeriodType, p.StartDate, p.EndDate, p.Status).Scan(&p.ID)
+}
+
+func (r *PostgresSubledgerMasterRepo) UpdatePeriod(ctx context.Context, p *models.FiscalPeriod) error {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE fiscal_periods
+		SET name = $3,
+		    period_type = $4,
+		    start_date = $5::date,
+		    end_date = $6::date,
+		    status = $7,
+		    updated_at = NOW()
+		WHERE company_id = $1 AND id = $2
+	`, pgCompanyID(p.CompanyID), p.ID, p.Name, p.PeriodType, p.StartDate, p.EndDate, p.Status)
+	if err != nil {
+		return fmt.Errorf("update fiscal_period: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("fiscal period not found")
+	}
+	return nil
+}
+
+func (r *PostgresSubledgerMasterRepo) DeletePeriod(ctx context.Context, companyID, periodID string) error {
+	tag, err := r.pool.Exec(ctx, `
+		DELETE FROM fiscal_periods WHERE company_id = $1 AND id = $2
+	`, pgCompanyID(companyID), periodID)
+	if err != nil {
+		return fmt.Errorf("delete fiscal_period: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("fiscal period not found")
+	}
+	return nil
 }
 
 // --- Chart of Accounts ---

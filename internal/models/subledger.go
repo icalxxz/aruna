@@ -6,14 +6,42 @@ import (
 	"backend/internal/utils"
 )
 
+// Fiscal period types and controlled lifecycle statuses.
+const (
+	PeriodTypeAnnual    = "ANNUAL"
+	PeriodTypeMonthly   = "MONTHLY"
+	PeriodTypeSubPeriod = "SUB_PERIOD"
+
+	PeriodStatusOpen      = "open"
+	PeriodStatusSoftClose = "soft_close"
+	PeriodStatusLocked    = "locked"
+	PeriodStatusArchived  = "archived"
+)
+
 // FiscalPeriod represents an accounting fiscal period for a company.
 type FiscalPeriod struct {
-	ID        string `json:"id"`
-	CompanyID string `json:"company_id"`
-	Name      string `json:"name"`
-	StartDate string `json:"start_date"` // YYYY-MM-DD
-	EndDate   string `json:"end_date"`   // YYYY-MM-DD
-	Status    string `json:"status"`     // open | locked
+	ID         string `json:"id"`
+	CompanyID  string `json:"company_id"`
+	Name       string `json:"name"`
+	PeriodType string `json:"period_type"` // ANNUAL | MONTHLY | SUB_PERIOD
+	StartDate  string `json:"start_date"`  // YYYY-MM-DD
+	EndDate    string `json:"end_date"`    // YYYY-MM-DD
+	Status     string `json:"status"`      // open | soft_close | locked | archived
+}
+
+// IsValidPeriodType checks whether t is a supported fiscal period type.
+func IsValidPeriodType(t string) bool {
+	return t == PeriodTypeAnnual || t == PeriodTypeMonthly || t == PeriodTypeSubPeriod
+}
+
+// IsValidPeriodStatus checks whether s is a supported fiscal period lifecycle status.
+func IsValidPeriodStatus(s string) bool {
+	return s == PeriodStatusOpen || s == PeriodStatusSoftClose || s == PeriodStatusLocked || s == PeriodStatusArchived
+}
+
+// PeriodsOverlap reports whether inclusive date ranges [startA, endA] and [startB, endB] intersect.
+func PeriodsOverlap(startA, endA, startB, endB string) bool {
+	return startA <= endB && startB <= endA
 }
 
 // Account represents a Chart of Accounts (COA) entry for a company.

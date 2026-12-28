@@ -273,6 +273,8 @@ func NewRouter(deps Dependencies) http.Handler {
 	if deps.SubledgerMasterController != nil {
 		mux.Handle("GET /api/v1/periods", withRoles(deps.SubledgerMasterController.ListPeriods, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff, models.RoleExecutive))
 		mux.Handle("POST /api/v1/periods", adminOnly(deps.SubledgerMasterController.CreatePeriod))
+		mux.Handle("PATCH /api/v1/periods/{id}", adminOnly(deps.SubledgerMasterController.UpdatePeriod))
+		mux.Handle("DELETE /api/v1/periods/{id}", adminOnly(deps.SubledgerMasterController.DeletePeriod))
 		mux.Handle("GET /api/v1/accounts", withRoles(deps.SubledgerMasterController.ListAccounts, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff, models.RoleExecutive))
 		mux.Handle("POST /api/v1/accounts", adminOnly(deps.SubledgerMasterController.CreateAccount))
 		mux.Handle("GET /api/v1/parties", withRoles(deps.SubledgerMasterController.ListParties, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))

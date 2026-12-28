@@ -3,6 +3,7 @@ package controllers
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -35,7 +36,11 @@ type SubledgerMasterStore interface {
 	CreateFXRate(ctx context.Context, fx *models.FXRate) error
 
 	ListPeriods(ctx context.Context, companyID, status string) ([]models.FiscalPeriod, error)
+	GetPeriodByID(ctx context.Context, companyID, periodID string) (*models.FiscalPeriod, error)
+	CountPeriodUsage(ctx context.Context, companyID, periodID string) (int, error)
 	CreatePeriod(ctx context.Context, p *models.FiscalPeriod) error
+	UpdatePeriod(ctx context.Context, p *models.FiscalPeriod) error
+	DeletePeriod(ctx context.Context, companyID, periodID string) error
 
 	ListAccounts(ctx context.Context, companyID, accountType string, activeOnly bool) ([]models.Account, error)
 	CreateAccount(ctx context.Context, a *models.Account) error
@@ -396,8 +401,8 @@ func (c *SubledgerMasterController) ListPeriods(w http.ResponseWriter, r *http.R
 		return
 	}
 	status := strings.TrimSpace(r.URL.Query().Get("status"))
-	if status != "" && status != "open" && status != "locked" {
-		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "status must be open or locked"})
+	if status != "" && !models.IsValidPeriodStatus(status) {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "status must be open, soft_close, locked, or archived"})
 		return
 	}
 	items, err := c.store.ListPeriods(r.Context(), ac.CompanyID, status)
@@ -425,6 +430,14 @@ func (c *SubledgerMasterController) CreatePeriod(w http.ResponseWriter, r *http.
 		return
 	}
 	p.Name = strings.TrimSpace(p.Name)
+	p.PeriodType = strings.ToUpper(strings.TrimSpace(p.PeriodType))
+	if p.PeriodType == "" {
+		p.PeriodType = models.PeriodTypeMonthly
+	}
+	if !models.IsValidPeriodType(p.PeriodType) {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "period_type harus ANNUAL, MONTHLY, atau SUB_PERIOD"})
+		return
+	}
 	startDate, errStart := utils.NormalizeDateYYYYMMDD(p.StartDate)
 	endDate, errEnd := utils.NormalizeDateYYYYMMDD(p.EndDate)
 	if p.Name == "" || errStart != nil || errEnd != nil {
@@ -439,20 +452,219 @@ func (c *SubledgerMasterController) CreatePeriod(w http.ResponseWriter, r *http.
 	p.EndDate = endDate
 	p.CompanyID = ac.CompanyID
 	if strings.TrimSpace(p.Status) == "" {
-		p.Status = "open"
+		p.Status = models.PeriodStatusOpen
 	}
-	if p.Status != "open" && p.Status != "locked" {
-		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "status must be open or locked"})
+	if !models.IsValidPeriodStatus(p.Status) {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "status must be open, soft_close, locked, or archived"})
 		return
 	}
+
+	// Anti-overlap check against non-archived periods of the SAME period_type.
+	if existingPeriods, err := c.store.ListPeriods(r.Context(), ac.CompanyID, ""); err == nil {
+		for _, ep := range existingPeriods {
+			if ep.Status == models.PeriodStatusArchived {
+				continue
+			}
+			epType := ep.PeriodType
+			if epType == "" {
+				epType = models.PeriodTypeMonthly
+			}
+			if epType == p.PeriodType && models.PeriodsOverlap(p.StartDate, p.EndDate, ep.StartDate, ep.EndDate) {
+				models.WriteJSON(w, http.StatusConflict, models.APIResponse{
+					Success: false,
+					Error:   fmt.Sprintf("rentang tanggal (%s – %s) bertabrakan dengan periode %s [%s] (%s – %s)", p.StartDate, p.EndDate, ep.Name, epType, ep.StartDate, ep.EndDate),
+				})
+				return
+			}
+		}
+	}
+
 	if err := c.store.CreatePeriod(r.Context(), &p); err != nil {
 		writeMappedError(w, err, http.StatusBadRequest)
 		return
 	}
 	c.recordAudit(r.Context(), ac, "period.create", "fiscal_period", p.ID, map[string]any{
-		"name": p.Name, "start_date": p.StartDate, "end_date": p.EndDate,
+		"name": p.Name, "period_type": p.PeriodType, "start_date": p.StartDate, "end_date": p.EndDate, "status": p.Status,
 	})
 	models.WriteJSON(w, http.StatusCreated, models.APIResponse{Success: true, Data: p})
+}
+
+// UpdatePeriod handles PATCH /api/v1/periods/{id} (Admin only controlled lifecycle).
+func (c *SubledgerMasterController) UpdatePeriod(w http.ResponseWriter, r *http.Request) {
+	ac, ok := middleware.GetAuthContext(r.Context())
+	if !ok {
+		models.WriteJSON(w, http.StatusUnauthorized, models.APIResponse{Success: false, Error: "unauthorized"})
+		return
+	}
+	if c.store == nil {
+		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "master store not configured"})
+		return
+	}
+	periodID := strings.TrimSpace(r.PathValue("id"))
+	existing, err := c.store.GetPeriodByID(r.Context(), ac.CompanyID, periodID)
+	if err != nil {
+		writeMappedError(w, err, http.StatusNotFound)
+		return
+	}
+	if existing.PeriodType == "" {
+		existing.PeriodType = models.PeriodTypeMonthly
+	}
+	var req struct {
+		Name       *string `json:"name"`
+		PeriodType *string `json:"period_type"`
+		StartDate  *string `json:"start_date"`
+		EndDate    *string `json:"end_date"`
+		Status     *string `json:"status"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "invalid JSON body"})
+		return
+	}
+
+	updated := *existing
+	if req.Name != nil && strings.TrimSpace(*req.Name) != "" {
+		updated.Name = strings.TrimSpace(*req.Name)
+	}
+	if req.PeriodType != nil {
+		pt := strings.ToUpper(strings.TrimSpace(*req.PeriodType))
+		if !models.IsValidPeriodType(pt) {
+			models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "period_type harus ANNUAL, MONTHLY, atau SUB_PERIOD"})
+			return
+		}
+		updated.PeriodType = pt
+	}
+	datesChanged := false
+	if req.StartDate != nil && strings.TrimSpace(*req.StartDate) != "" {
+		nd, err := utils.NormalizeDateYYYYMMDD(*req.StartDate)
+		if err != nil {
+			models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "start_date: " + err.Error()})
+			return
+		}
+		if nd != existing.StartDate {
+			datesChanged = true
+		}
+		updated.StartDate = nd
+	}
+	if req.EndDate != nil && strings.TrimSpace(*req.EndDate) != "" {
+		nd, err := utils.NormalizeDateYYYYMMDD(*req.EndDate)
+		if err != nil {
+			models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "end_date: " + err.Error()})
+			return
+		}
+		if nd != existing.EndDate {
+			datesChanged = true
+		}
+		updated.EndDate = nd
+	}
+	if updated.EndDate < updated.StartDate {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "end_date must be on or after start_date"})
+		return
+	}
+	if datesChanged {
+		if existing.Status == models.PeriodStatusLocked {
+			models.WriteJSON(w, http.StatusConflict, models.APIResponse{Success: false, Error: "tanggal periode berstatus LOCKED tidak dapat diubah"})
+			return
+		}
+		usage, _ := c.store.CountPeriodUsage(r.Context(), ac.CompanyID, periodID)
+		if usage > 0 {
+			models.WriteJSON(w, http.StatusConflict, models.APIResponse{Success: false, Error: fmt.Sprintf("tanggal periode tidak dapat diubah karena sudah digunakan oleh %d jurnal/dokumen", usage)})
+			return
+		}
+	}
+
+	if req.Status != nil && strings.TrimSpace(*req.Status) != "" {
+		ns := strings.ToLower(strings.TrimSpace(*req.Status))
+		if !models.IsValidPeriodStatus(ns) {
+			models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "status must be open, soft_close, locked, or archived"})
+			return
+		}
+		updated.Status = ns
+	}
+
+	// Anti-overlap if dates or period_type changed and not archived.
+	if updated.Status != models.PeriodStatusArchived && (datesChanged || updated.PeriodType != existing.PeriodType) {
+		if existingPeriods, err := c.store.ListPeriods(r.Context(), ac.CompanyID, ""); err == nil {
+			for _, ep := range existingPeriods {
+				if ep.ID == periodID || ep.Status == models.PeriodStatusArchived {
+					continue
+				}
+				epType := ep.PeriodType
+				if epType == "" {
+					epType = models.PeriodTypeMonthly
+				}
+				if epType == updated.PeriodType && models.PeriodsOverlap(updated.StartDate, updated.EndDate, ep.StartDate, ep.EndDate) {
+					models.WriteJSON(w, http.StatusConflict, models.APIResponse{
+						Success: false,
+						Error:   fmt.Sprintf("rentang tanggal bertabrakan dengan periode %s [%s] (%s – %s)", ep.Name, epType, ep.StartDate, ep.EndDate),
+					})
+					return
+				}
+			}
+		}
+	}
+
+	if err := c.store.UpdatePeriod(r.Context(), &updated); err != nil {
+		writeMappedError(w, err, http.StatusBadRequest)
+		return
+	}
+
+	action := "period.update"
+	if updated.Status != existing.Status {
+		switch updated.Status {
+		case models.PeriodStatusSoftClose:
+			action = "period.soft_close"
+		case models.PeriodStatusLocked:
+			action = "period.lock"
+		case models.PeriodStatusOpen:
+			action = "period.reopen"
+		case models.PeriodStatusArchived:
+			action = "period.archive"
+		}
+	}
+	c.recordAudit(r.Context(), ac, action, "fiscal_period", periodID, map[string]any{
+		"old_status": existing.Status,
+		"new_status": updated.Status,
+		"name":       updated.Name,
+		"start_date": updated.StartDate,
+		"end_date":   updated.EndDate,
+	})
+	models.WriteJSON(w, http.StatusOK, models.APIResponse{Success: true, Data: updated})
+}
+
+// DeletePeriod handles DELETE /api/v1/periods/{id} (Admin only; blocks LOCKED or used periods).
+func (c *SubledgerMasterController) DeletePeriod(w http.ResponseWriter, r *http.Request) {
+	ac, ok := middleware.GetAuthContext(r.Context())
+	if !ok {
+		models.WriteJSON(w, http.StatusUnauthorized, models.APIResponse{Success: false, Error: "unauthorized"})
+		return
+	}
+	if c.store == nil {
+		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "master store not configured"})
+		return
+	}
+	periodID := strings.TrimSpace(r.PathValue("id"))
+	existing, err := c.store.GetPeriodByID(r.Context(), ac.CompanyID, periodID)
+	if err != nil {
+		writeMappedError(w, err, http.StatusNotFound)
+		return
+	}
+	if existing.Status == models.PeriodStatusLocked {
+		models.WriteJSON(w, http.StatusConflict, models.APIResponse{Success: false, Error: "periode berstatus LOCKED tidak dapat dihapus; gunakan Arsipkan jika diperlukan"})
+		return
+	}
+	usage, err := c.store.CountPeriodUsage(r.Context(), ac.CompanyID, periodID)
+	if err == nil && usage > 0 {
+		models.WriteJSON(w, http.StatusConflict, models.APIResponse{Success: false, Error: fmt.Sprintf("periode tidak dapat dihapus karena sudah dipakai oleh %d jurnal/dokumen; gunakan status archived", usage)})
+		return
+	}
+	if err := c.store.DeletePeriod(r.Context(), ac.CompanyID, periodID); err != nil {
+		writeMappedError(w, err, http.StatusBadRequest)
+		return
+	}
+	c.recordAudit(r.Context(), ac, "period.delete", "fiscal_period", periodID, map[string]any{
+		"name": existing.Name, "period_type": existing.PeriodType,
+	})
+	models.WriteJSON(w, http.StatusOK, models.APIResponse{Success: true, Data: map[string]any{"id": periodID, "deleted": true}})
 }
 
 // ListAccounts handles GET /api/v1/accounts.

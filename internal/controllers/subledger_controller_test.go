@@ -17,6 +17,8 @@ import (
 
 type stubSubledgerMasterStore struct {
 	parties map[string]models.Party
+	periods map[string]models.FiscalPeriod
+	usage   map[string]int
 }
 
 func (s *stubSubledgerMasterStore) ListParties(_ context.Context, companyID, partyType string) ([]models.Party, error) {
@@ -75,11 +77,46 @@ func (s *stubSubledgerMasterStore) CreateFXRate(_ context.Context, fx *models.FX
 	fx.ID = "fx-1"
 	return nil
 }
-func (s *stubSubledgerMasterStore) ListPeriods(_ context.Context, _, _ string) ([]models.FiscalPeriod, error) {
-	return nil, nil
+func (s *stubSubledgerMasterStore) ListPeriods(_ context.Context, companyID, status string) ([]models.FiscalPeriod, error) {
+	out := []models.FiscalPeriod{}
+	for _, p := range s.periods {
+		if p.CompanyID == companyID && (status == "" || p.Status == status) {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+func (s *stubSubledgerMasterStore) GetPeriodByID(_ context.Context, companyID, periodID string) (*models.FiscalPeriod, error) {
+	p, ok := s.periods[periodID]
+	if !ok || p.CompanyID != companyID {
+		return nil, fmt.Errorf("fiscal period not found")
+	}
+	cp := p
+	return &cp, nil
+}
+func (s *stubSubledgerMasterStore) CountPeriodUsage(_ context.Context, _, periodID string) (int, error) {
+	return s.usage[periodID], nil
 }
 func (s *stubSubledgerMasterStore) CreatePeriod(_ context.Context, p *models.FiscalPeriod) error {
-	p.ID = "period-1"
+	if s.periods == nil {
+		s.periods = map[string]models.FiscalPeriod{}
+	}
+	p.ID = fmt.Sprintf("period-%d", len(s.periods)+1)
+	s.periods[p.ID] = *p
+	return nil
+}
+func (s *stubSubledgerMasterStore) UpdatePeriod(_ context.Context, p *models.FiscalPeriod) error {
+	if _, ok := s.periods[p.ID]; !ok {
+		return fmt.Errorf("fiscal period not found")
+	}
+	s.periods[p.ID] = *p
+	return nil
+}
+func (s *stubSubledgerMasterStore) DeletePeriod(_ context.Context, _, periodID string) error {
+	if _, ok := s.periods[periodID]; !ok {
+		return fmt.Errorf("fiscal period not found")
+	}
+	delete(s.periods, periodID)
 	return nil
 }
 func (s *stubSubledgerMasterStore) ListAccounts(_ context.Context, _, _ string, _ bool) ([]models.Account, error) {
@@ -470,5 +507,102 @@ func TestSubledgerAssetControllerStraightLineDepreciation(t *testing.T) {
 	}
 	if len(auditLog.entries) != 1 || auditLog.entries[0].Action != "depreciation.record" {
 		t.Fatalf("expected depreciation.record audit log, got %+v", auditLog.entries)
+	}
+}
+
+func TestFiscalPeriodOverlapAndControlledLifecycle(t *testing.T) {
+	store := &stubSubledgerMasterStore{
+		periods: map[string]models.FiscalPeriod{},
+		usage:   map[string]int{},
+	}
+	auditLog := &stubAuditLogger{}
+	ctrl := NewSubledgerMasterController(store)
+	ctrl.SetAuditLogger(auditLog)
+	admin := &models.AuthContext{CompanyID: "comp-1", UserCode: "ADM-1", Role: models.RoleAdmin, Status: models.MemberStatusActive}
+
+	call := func(method, path, id, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		if id != "" {
+			req.SetPathValue("id", id)
+		}
+		req = req.WithContext(middleware.WithAuthContext(req.Context(), admin))
+		rec := httptest.NewRecorder()
+		switch method {
+		case http.MethodPost:
+			ctrl.CreatePeriod(rec, req)
+		case http.MethodPatch:
+			ctrl.UpdatePeriod(rec, req)
+		case http.MethodDelete:
+			ctrl.DeletePeriod(rec, req)
+		}
+		return rec
+	}
+
+	// 1. Create ANNUAL FY 2026 -> 201
+	rec := call(http.MethodPost, "/api/v1/periods", "", `{"name":"FY 2026","period_type":"ANNUAL","start_date":"2026-01-01","end_date":"2026-12-31","status":"open"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create FY 2026 got %d, want 201: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Duplicate/overlapping ANNUAL 2026 -> 409 Conflict
+	rec = call(http.MethodPost, "/api/v1/periods", "", `{"name":"FY 2026 Dup","period_type":"ANNUAL","start_date":"2026-06-01","end_date":"2026-12-31"}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("overlapping ANNUAL got %d, want 409", rec.Code)
+	}
+
+	// 3. MONTHLY 2026-01 overlapping ANNUAL FY 2026 is allowed -> 201
+	rec = call(http.MethodPost, "/api/v1/periods", "", `{"name":"Jan 2026","period_type":"MONTHLY","start_date":"2026-01-01","end_date":"2026-01-31"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create MONTHLY Jan 2026 got %d, want 201: %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Overlapping MONTHLY -> 409 Conflict
+	rec = call(http.MethodPost, "/api/v1/periods", "", `{"name":"Jan 2026 B","period_type":"MONTHLY","start_date":"2026-01-15","end_date":"2026-02-15"}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("overlapping MONTHLY got %d, want 409", rec.Code)
+	}
+
+	// 5. Lock period-1 and block date edits & hard-delete
+	rec = call(http.MethodPatch, "/api/v1/periods/period-1", "period-1", `{"status":"locked"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("lock period-1 got %d, want 200", rec.Code)
+	}
+	rec = call(http.MethodPatch, "/api/v1/periods/period-1", "period-1", `{"end_date":"2026-11-30"}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("edit date on LOCKED got %d, want 409", rec.Code)
+	}
+	rec = call(http.MethodDelete, "/api/v1/periods/period-1", "period-1", ``)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("delete LOCKED got %d, want 409", rec.Code)
+	}
+
+	// 6. Block delete & date edit on period used by journals/documents
+	store.usage["period-2"] = 3
+	rec = call(http.MethodDelete, "/api/v1/periods/period-2", "period-2", ``)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("delete used period got %d, want 409", rec.Code)
+	}
+	rec = call(http.MethodPatch, "/api/v1/periods/period-2", "period-2", `{"end_date":"2026-02-28"}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("edit date on used period got %d, want 409", rec.Code)
+	}
+
+	// 7. Reopen period-1 (logs period.reopen) & archive period-2
+	rec = call(http.MethodPatch, "/api/v1/periods/period-1", "period-1", `{"status":"open"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reopen period-1 got %d, want 200", rec.Code)
+	}
+	rec = call(http.MethodPatch, "/api/v1/periods/period-2", "period-2", `{"status":"archived"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("archive period-2 got %d, want 200", rec.Code)
+	}
+
+	// 8. Delete empty open period-1 -> 200
+	rec = call(http.MethodDelete, "/api/v1/periods/period-1", "period-1", ``)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete empty period-1 got %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if len(auditLog.entries) < 5 {
+		t.Fatalf("expected >=5 audit log entries, got %d", len(auditLog.entries))
 	}
 }
