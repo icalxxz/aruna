@@ -400,7 +400,7 @@ func (c *SubledgerMasterController) ListPeriods(w http.ResponseWriter, r *http.R
 		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "master store not configured"})
 		return
 	}
-	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	status := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
 	if status != "" && !models.IsValidPeriodStatus(status) {
 		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "status must be open, soft_close, locked, or archived"})
 		return
