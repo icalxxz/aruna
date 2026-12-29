@@ -33,6 +33,11 @@ type PasswordUpdater interface {
 	UpdatePassword(ctx context.Context, uid, newPassword string) error
 }
 
+// UserLookup resolves a Firebase Auth user by email via Admin SDK.
+type UserLookup interface {
+	GetUserByEmail(ctx context.Context, email string) (*services.VerifiedIdentity, error)
+}
+
 // AuthOnboardingStore abstracts Firestore persistence for bootstrap, verification, and member join flows.
 type AuthOnboardingStore interface {
 	SaveCompany(ctx context.Context, company models.CompanyProfile) error
@@ -63,19 +68,22 @@ type CompanySyncer interface {
 
 // AuthController handles onboarding, availability check, email OTP authentication, password reset, and member join flows.
 type AuthController struct {
-	verifier        RawTokenVerifier
-	passwordUpdater PasswordUpdater
-	companySyncer   CompanySyncer
-	store           AuthOnboardingStore
-	otpSvc          *services.OTPService
-	cache           *middleware.MemberCache
-	auditLog        AuditLogger
-	ipRateLimiter   *middleware.OTPRateLimiter
-	mailRateLimiter *middleware.OTPRateLimiter
-	sessionSecret   string
-	isProduction    bool
-	codePepper      string
-	rotationDays    int
+	verifier         RawTokenVerifier
+	userLookup       UserLookup
+	passwordUpdater  PasswordUpdater
+	companySyncer    CompanySyncer
+	store            AuthOnboardingStore
+	otpSvc           *services.OTPService
+	resetTokenSvc    *services.PasswordResetTokenService
+	cache            *middleware.MemberCache
+	auditLog         AuditLogger
+	ipRateLimiter    *middleware.OTPRateLimiter
+	mailRateLimiter  *middleware.OTPRateLimiter
+	dailyMailLimiter *middleware.OTPRateLimiter
+	sessionSecret    string
+	isProduction     bool
+	codePepper       string
+	rotationDays     int
 }
 
 // SetSessionConfig configures the HMAC-signed HttpOnly session cookie issued after OTP verification.
@@ -114,6 +122,21 @@ func (c *AuthController) SetCompanySyncer(syncer CompanySyncer) {
 // SetPasswordUpdater attaches the Firebase Admin password updater used by forgot-password reset.
 func (c *AuthController) SetPasswordUpdater(updater PasswordUpdater) {
 	c.passwordUpdater = updater
+}
+
+// SetUserLookup attaches the Firebase Admin user-by-email lookup for forgot-password requests.
+func (c *AuthController) SetUserLookup(lookup UserLookup) {
+	c.userLookup = lookup
+}
+
+// SetResetTokenService attaches the short-lived hashed reset_token service for forgot-password confirm.
+func (c *AuthController) SetResetTokenService(svc *services.PasswordResetTokenService) {
+	c.resetTokenSvc = svc
+}
+
+// SetDailyEmailRateLimiter attaches a 24-hour per-email rate limiter for forgot-password OTP requests.
+func (c *AuthController) SetDailyEmailRateLimiter(limiter *middleware.OTPRateLimiter) {
+	c.dailyMailLimiter = limiter
 }
 
 // SetAuditLogger attaches an optional append-only audit_logs writer.
@@ -189,6 +212,18 @@ type forgotPasswordResetRequest struct {
 	ChallengeID string `json:"challenge_id"`
 	Email       string `json:"email"`
 	OTP         string `json:"otp"`
+	NewPassword string `json:"new_password"`
+}
+
+type forgotPasswordVerifyRequest struct {
+	Email       string `json:"email"`
+	OTP         string `json:"otp"`
+	ChallengeID string `json:"challenge_id"`
+}
+
+type forgotPasswordConfirmRequest struct {
+	Email       string `json:"email"`
+	ResetToken  string `json:"reset_token"`
 	NewPassword string `json:"new_password"`
 }
 
@@ -1038,6 +1073,332 @@ func (c *AuthController) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		Data: map[string]any{
 			"email":   userProfile.Email,
 			"updated": true,
+		},
+	})
+}
+
+const neutralForgotPasswordMessage = "Jika email terdaftar, kode OTP telah dikirim."
+
+func (c *AuthController) ensureResetTokenService() *services.PasswordResetTokenService {
+	if c.resetTokenSvc == nil {
+		c.resetTokenSvc = services.NewPasswordResetTokenService(nil, passwordResetTokenTTL)
+	}
+	return c.resetTokenSvc
+}
+
+func (c *AuthController) resolveResetIdentity(ctx context.Context, email string) (uid, displayName, companyName string, revoked bool, err error) {
+	normalized := strings.ToLower(strings.TrimSpace(email))
+
+	if c.userLookup != nil {
+		fbUser, lookupErr := c.userLookup.GetUserByEmail(ctx, normalized)
+		if lookupErr != nil {
+			return "", "", "", false, lookupErr
+		}
+		if fbUser == nil {
+			return "", "", "", false, nil
+		}
+		uid = fbUser.UID
+	}
+
+	if c.store != nil {
+		var userProfile *models.UserProfile
+		if uid != "" {
+			userProfile, _ = c.store.GetUserByUID(ctx, uid)
+		} else {
+			userProfile, err = c.store.GetUserByEmail(ctx, normalized)
+			if err != nil {
+				return "", "", "", false, err
+			}
+			if userProfile != nil {
+				uid = userProfile.UID
+			}
+		}
+		if userProfile != nil {
+			displayName = userProfile.DisplayName
+		}
+		if uid != "" {
+			if member, mErr := c.store.GetMemberByUID(ctx, uid); mErr == nil && member != nil {
+				if member.Status == models.MemberStatusRevoked {
+					return uid, displayName, "", true, nil
+				}
+				if displayName == "" {
+					displayName = member.DisplayName
+				}
+				if comp, cErr := c.store.GetCompany(ctx, member.CompanyID); cErr == nil && comp != nil {
+					companyName = comp.Name
+				}
+			}
+		}
+	}
+
+	return uid, displayName, companyName, false, nil
+}
+
+// RequestForgotPassword handles POST /auth/forgot-password/request (and /api/v1/auth/forgot-password/request).
+// Always returns a neutral HTTP 200 response to prevent email enumeration while enforcing rate limits & cooldown.
+func (c *AuthController) RequestForgotPassword(w http.ResponseWriter, r *http.Request) {
+	if c.otpSvc == nil {
+		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "Layanan OTP belum dikonfigurasi."})
+		return
+	}
+
+	var req forgotPasswordOTPRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "Format permintaan tidak valid."})
+		return
+	}
+
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	if !utils.IsValidEmail(email) {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "Masukkan alamat email yang valid."})
+		return
+	}
+
+	if !c.checkOTPRateLimit(w, r, email) {
+		return
+	}
+	if c.dailyMailLimiter != nil {
+		if ok, retry := c.dailyMailLimiter.Allow("daily:" + email); !ok {
+			models.WriteJSON(w, http.StatusTooManyRequests, models.APIResponse{
+				Success: false,
+				Code:    "RATE_LIMITED",
+				Error:   fmt.Sprintf("Batas harian permintaan reset kata sandi untuk email ini telah tercapai. Coba lagi dalam %d detik.", retry),
+				Data:    map[string]any{"retry_after": retry},
+			})
+			return
+		}
+	}
+
+	neutralResp := func() {
+		models.WriteJSON(w, http.StatusOK, models.APIResponse{
+			Success: true,
+			Data: map[string]any{
+				"message":             neutralForgotPasswordMessage,
+				"resend_available_in": 60,
+			},
+		})
+	}
+
+	uid, displayName, companyName, revoked, err := c.resolveResetIdentity(r.Context(), email)
+	if err != nil {
+		log.Printf("forgot-password request lookup error: %v", err)
+		neutralResp()
+		return
+	}
+	if uid == "" || revoked {
+		neutralResp()
+		return
+	}
+
+	if _, err := c.otpSvc.IssueOTP(r.Context(), uid, email, displayName, companyName, models.OTPPurposePasswordReset); err != nil {
+		var cooldownErr *services.OTPCooldownError
+		if errors.As(err, &cooldownErr) {
+			// Do not leak whether the email exists or send a duplicate email during cooldown.
+			neutralResp()
+			return
+		}
+		log.Printf("forgot-password request issue otp error for uid=%s: %v", uid, err)
+	}
+
+	neutralResp()
+}
+
+// VerifyForgotPasswordOTP handles POST /auth/forgot-password/verify (and /api/v1/auth/forgot-password/verify).
+// Strictly requires OTP purpose == "password_reset", consumes the OTP (one-time use),
+// and returns a short-lived cryptographic reset_token bound to the user's email & UID.
+func (c *AuthController) VerifyForgotPasswordOTP(w http.ResponseWriter, r *http.Request) {
+	if c.otpSvc == nil {
+		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "Layanan OTP belum dikonfigurasi."})
+		return
+	}
+
+	var req forgotPasswordVerifyRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "Format permintaan tidak valid."})
+		return
+	}
+
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	if !utils.IsValidEmail(email) {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "Masukkan alamat email yang valid."})
+		return
+	}
+	cleanOTP := strings.TrimSpace(req.OTP)
+	if !services.IsValidNumericOTP5(cleanOTP) {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "Kode OTP harus terdiri dari 5 digit angka."})
+		return
+	}
+
+	var (
+		challenge *models.OTPChallenge
+		err       error
+	)
+	if strings.TrimSpace(req.ChallengeID) != "" {
+		challenge, err = c.otpSvc.VerifyOTP(r.Context(), req.ChallengeID, "", email, models.OTPPurposePasswordReset, cleanOTP)
+	} else {
+		challenge, err = c.otpSvc.VerifyOTPByEmail(r.Context(), email, models.OTPPurposePasswordReset, cleanOTP)
+	}
+	if err != nil {
+		statusCode := http.StatusForbidden
+		if errors.Is(err, services.ErrOTPInvalid) {
+			statusCode = http.StatusUnauthorized
+		} else if errors.Is(err, services.ErrOTPMaxAttempts) {
+			statusCode = http.StatusTooManyRequests
+		}
+		models.WriteJSON(w, statusCode, models.APIResponse{Success: false, Error: err.Error()})
+		return
+	}
+
+	uid := strings.TrimSpace(challenge.FirebaseUID)
+	if uid == "" {
+		resolvedUID, _, _, _, lookupErr := c.resolveResetIdentity(r.Context(), email)
+		if lookupErr == nil {
+			uid = resolvedUID
+		}
+	}
+	if uid == "" {
+		models.WriteJSON(w, http.StatusForbidden, models.APIResponse{Success: false, Error: "Akun tidak ditemukan atau tidak lagi aktif."})
+		return
+	}
+
+	resetToken, expiresAt, err := c.ensureResetTokenService().Issue(r.Context(), uid, email)
+	if err != nil {
+		models.WriteJSON(w, http.StatusInternalServerError, models.APIResponse{Success: false, Error: "Gagal membuat token reset kata sandi."})
+		return
+	}
+
+	models.WriteJSON(w, http.StatusOK, models.APIResponse{
+		Success: true,
+		Data: map[string]any{
+			"verified":    true,
+			"reset_token": resetToken,
+			"expires_at":  expiresAt,
+		},
+	})
+}
+
+// ConfirmForgotPassword handles POST /auth/forgot-password/confirm (and /api/v1/auth/forgot-password/confirm).
+// Validates the short-lived reset_token, updates the Firebase password via Admin SDK,
+// immediately consumes the token, sets the OTP-verified session cookie so auto-login skips a second OTP,
+// and writes a non-sensitive PASSWORD_RESET_COMPLETED audit log.
+func (c *AuthController) ConfirmForgotPassword(w http.ResponseWriter, r *http.Request) {
+	if c.passwordUpdater == nil {
+		models.WriteJSON(w, http.StatusServiceUnavailable, models.APIResponse{Success: false, Error: "Layanan pembaruan kata sandi belum dikonfigurasi."})
+		return
+	}
+
+	var req forgotPasswordConfirmRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "Format permintaan tidak valid."})
+		return
+	}
+
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	if !utils.IsValidEmail(email) {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "Masukkan alamat email yang valid."})
+		return
+	}
+	if strings.TrimSpace(req.ResetToken) == "" {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: "Token reset kata sandi wajib disertakan."})
+		return
+	}
+	if err := validateNewPassword(req.NewPassword); err != nil {
+		models.WriteJSON(w, http.StatusBadRequest, models.APIResponse{Success: false, Error: err.Error()})
+		return
+	}
+
+	tokenSvc := c.ensureResetTokenService()
+	rec, err := tokenSvc.Validate(r.Context(), email, req.ResetToken)
+	if err != nil {
+		statusCode := http.StatusForbidden
+		if errors.Is(err, services.ErrResetTokenInvalid) {
+			statusCode = http.StatusUnauthorized
+		}
+		models.WriteJSON(w, statusCode, models.APIResponse{Success: false, Error: err.Error()})
+		return
+	}
+
+	var (
+		userProfile *models.UserProfile
+		member      *models.CompanyMember
+		company     *models.CompanyProfile
+	)
+	if c.store != nil {
+		userProfile, _ = c.store.GetUserByUID(r.Context(), rec.FirebaseUID)
+		member, _ = c.store.GetMemberByUID(r.Context(), rec.FirebaseUID)
+		if member != nil {
+			if member.Status == models.MemberStatusRevoked {
+				_ = tokenSvc.Consume(r.Context(), req.ResetToken)
+				models.WriteJSON(w, http.StatusForbidden, models.APIResponse{Success: false, Error: "Akses akun Anda telah dicabut dan tidak dapat memperbarui password."})
+				return
+			}
+			company, _ = c.store.GetCompany(r.Context(), member.CompanyID)
+		}
+	}
+
+	if err := c.passwordUpdater.UpdatePassword(r.Context(), rec.FirebaseUID, req.NewPassword); err != nil {
+		models.WriteJSON(w, http.StatusInternalServerError, models.APIResponse{Success: false, Error: "Gagal memperbarui kata sandi. Silakan coba lagi."})
+		return
+	}
+
+	// Immediately consume/delete reset_token so it cannot be reused.
+	_ = tokenSvc.Consume(r.Context(), req.ResetToken)
+	if c.cache != nil {
+		c.cache.Invalidate(rec.FirebaseUID)
+	}
+
+	now := time.Now().UTC()
+	companyID := ""
+	actorCode := rec.FirebaseUID
+	accessType := "pengguna"
+	if member != nil {
+		companyID = member.CompanyID
+		if member.UserCode != "" {
+			actorCode = member.UserCode
+		}
+		if member.Role == models.RoleAdmin {
+			accessType = "operator"
+		}
+	}
+
+	// Non-sensitive audit log: NEVER record OTP, reset_token, or plaintext password.
+	log.Printf("audit: PASSWORD_RESET_COMPLETED uid=%s email=%s timestamp=%s", rec.FirebaseUID, email, now.Format(time.RFC3339))
+	if c.auditLog != nil && companyID != "" {
+		_ = c.auditLog.Record(r.Context(), repositories.AuditLogEntry{
+			CompanyID:  companyID,
+			ActorCode:  actorCode,
+			Action:     "PASSWORD_RESET_COMPLETED",
+			EntityType: "company_member",
+			EntityID:   rec.FirebaseUID,
+			Metadata: map[string]any{
+				"email":     email,
+				"timestamp": now.Format(time.RFC3339),
+			},
+		})
+	}
+
+	// Issue the HttpOnly OTP-verified session cookie so immediate post-reset auto-login
+	// (signInWithEmailAndPassword + /auth/me) does NOT trigger a second login OTP email.
+	c.setVerifiedSessionCookie(w, models.VerifiedSession{
+		FirebaseUID:   rec.FirebaseUID,
+		Email:         email,
+		CompanyID:     companyID,
+		AccessType:    accessType,
+		OTPVerifiedAt: now,
+		ExpiresAt:     now.Add(defaultSessionTTL),
+	})
+
+	models.WriteJSON(w, http.StatusOK, models.APIResponse{
+		Success: true,
+		Data: map[string]any{
+			"email":          email,
+			"updated":        true,
+			"otp_verified":   true,
+			"skip_login_otp": true,
+			"access_type":    accessType,
+			"company":        company,
+			"member":         member,
+			"user":           userProfile,
 		},
 	})
 }

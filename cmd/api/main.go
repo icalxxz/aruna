@@ -86,11 +86,13 @@ func main() {
 	var memberStore controllers.MemberStore
 	var onboardingStore controllers.AuthOnboardingStore
 	var otpStore services.OTPStore
+	var resetTokenStore services.PasswordResetTokenStore
 	if memberRepo != nil {
 		logStore = memberRepo
 		memberStore = memberRepo
 		onboardingStore = memberRepo
 		otpStore = memberRepo
+		resetTokenStore = memberRepo
 	}
 	var rawVerifier controllers.RawTokenVerifier
 	if verifier != nil {
@@ -101,16 +103,20 @@ func main() {
 		otpSecret = cfg.CodePepper
 	}
 	otpSvc := services.NewOTPService(otpStore, emailService, otpSecret, cfg.OTPTTL, cfg.OTPResendCooldown)
+	resetTokenSvc := services.NewPasswordResetTokenService(resetTokenStore, 10*time.Minute)
 	rotationSvc := services.NewCodeRotationService(cfg.CodePepper, cfg.RoutineCodeRotationDays, emailService, logStore)
 	authCtrl := controllers.NewAuthController(rawVerifier, onboardingStore, memberCache, cfg.CodePepper, cfg.RoutineCodeRotationDays)
 	authCtrl.SetOTPService(otpSvc)
+	authCtrl.SetResetTokenService(resetTokenSvc)
 	authCtrl.SetSessionConfig(otpSecret, cfg.AppEnv == "production")
 	authCtrl.SetOTPRateLimiters(
 		middleware.NewOTPRateLimiter(20, 15*time.Minute),
 		middleware.NewOTPRateLimiter(5, 15*time.Minute),
 	)
+	authCtrl.SetDailyEmailRateLimiter(middleware.NewOTPRateLimiter(10, 24*time.Hour))
 	if verifier != nil {
 		authCtrl.SetPasswordUpdater(verifier)
+		authCtrl.SetUserLookup(verifier)
 	}
 	codeCtrl := controllers.NewCodeController(rotationSvc)
 	memberCtrl := controllers.NewMemberController(memberStore, memberCache)

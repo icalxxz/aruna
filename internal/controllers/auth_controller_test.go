@@ -611,3 +611,183 @@ func TestForgotPasswordWithEmailOTP(t *testing.T) {
 		t.Fatalf("replayed OTP reset got %d, want 403", rec.Code)
 	}
 }
+
+func TestForgotPasswordThreeStepFlowAndPurposeIsolation(t *testing.T) {
+	store := newMemOnboardingStore()
+	cache := middleware.NewMemberCache(1 * time.Minute)
+	otpStore := services.NewMemoryOTPStore()
+	emailSender := &stubOTPEmailSender{}
+	otpSvc := services.NewOTPService(otpStore, emailSender, "otp-secret", 5*time.Minute, 0)
+	resetTokenStore := services.NewMemoryPasswordResetTokenStore()
+	resetTokenSvc := services.NewPasswordResetTokenService(resetTokenStore, 10*time.Minute)
+
+	staffID := &services.VerifiedIdentity{UID: "uid-fp-staff", Email: "user@aruna.org"}
+	ctrl := NewAuthController(stubRawVerifier{id: staffID}, store, cache, "", 7)
+	ctrl.SetOTPService(otpSvc)
+	ctrl.SetResetTokenService(resetTokenSvc)
+	ctrl.SetSessionConfig("test-session-secret", false)
+	pwUpdater := &stubPasswordUpdater{}
+	auditLog := &stubAuditLogger{}
+	ctrl.SetPasswordUpdater(pwUpdater)
+	ctrl.SetAuditLogger(auditLog)
+
+	_ = store.SaveCompany(context.Background(), models.CompanyProfile{ID: "co-fp", Name: "PT Aruna FP"})
+	_ = store.SaveUser(context.Background(), models.UserProfile{
+		UID:         "uid-fp-staff",
+		Email:       "user@aruna.org",
+		DisplayName: "User FP",
+		Role:        "user",
+		CompanyID:   "co-fp",
+	})
+	_ = store.UpsertMember(context.Background(), models.CompanyMember{
+		CompanyID:   "co-fp",
+		FirebaseUID: "uid-fp-staff",
+		UserCode:    "STF-FP",
+		Email:       "user@aruna.org",
+		Role:        models.RoleStaff,
+		Status:      models.MemberStatusActive,
+	})
+
+	// 1. Unknown email MUST return neutral HTTP 200 (anti-enumeration) and send 0 emails
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password/request", bytes.NewBufferString(`{"email":"ghost@aruna.org"}`))
+	rec := httptest.NewRecorder()
+	ctrl.RequestForgotPassword(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unknown email got %d, want neutral 200: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), neutralForgotPasswordMessage) {
+		t.Fatalf("expected neutral message, got %s", rec.Body.String())
+	}
+	if len(emailSender.sent) != 0 {
+		t.Fatalf("expected 0 emails for unknown address, got %d", len(emailSender.sent))
+	}
+
+	// 2. Issue a LOGIN OTP first and verify it CANNOT be used at /forgot-password/verify
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/otp/request", bytes.NewBufferString(`{"access_type":"pengguna"}`))
+	req.Header.Set("Authorization", "Bearer staff-token")
+	rec = httptest.NewRecorder()
+	ctrl.RequestLoginOTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("RequestLoginOTP got %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	loginOTP := emailSender.sent[len(emailSender.sent)-1].OTPCode
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password/verify", bytes.NewBufferString(fmt.Sprintf(`{"email":"user@aruna.org","otp":%q}`, loginOTP)))
+	rec = httptest.NewRecorder()
+	ctrl.VerifyForgotPasswordOTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("login OTP used in forgot-password verify got %d, want 403: %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Step 1: Request forgot-password OTP for registered email -> neutral 200 + sends 1 email with purpose=password_reset
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password/request", bytes.NewBufferString(`{"email":"USER@aruna.org"}`))
+	rec = httptest.NewRecorder()
+	ctrl.RequestForgotPassword(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("registered email request got %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if len(emailSender.sent) != 2 {
+		t.Fatalf("expected 2 total emails (1 login + 1 reset), got %d", len(emailSender.sent))
+	}
+	resetEmail := emailSender.sent[1]
+	if resetEmail.Purpose != models.OTPPurposePasswordReset {
+		t.Fatalf("expected purpose=password_reset, got %q", resetEmail.Purpose)
+	}
+	resetOTP := resetEmail.OTPCode
+	if strings.Contains(rec.Body.String(), resetOTP) {
+		t.Fatalf("response leaked plaintext OTP")
+	}
+
+	// 4. Wrong OTP -> 401
+	wrongOTP := "00000"
+	if resetOTP == wrongOTP {
+		wrongOTP = "11111"
+	}
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password/verify", bytes.NewBufferString(fmt.Sprintf(`{"email":"user@aruna.org","otp":%q}`, wrongOTP)))
+	rec = httptest.NewRecorder()
+	ctrl.VerifyForgotPasswordOTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong OTP got %d, want 401: %s", rec.Code, rec.Body.String())
+	}
+
+	// 5. Step 2: Valid OTP -> 200 + returns short-lived reset_token
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password/verify", bytes.NewBufferString(fmt.Sprintf(`{"email":"user@aruna.org","otp":%q}`, resetOTP)))
+	rec = httptest.NewRecorder()
+	ctrl.VerifyForgotPasswordOTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid OTP verify got %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	var verifyResp struct {
+		Data struct {
+			Verified   bool   `json:"verified"`
+			ResetToken string `json:"reset_token"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&verifyResp); err != nil {
+		t.Fatalf("decode verify response: %v", err)
+	}
+	if !verifyResp.Data.Verified || verifyResp.Data.ResetToken == "" {
+		t.Fatalf("expected verified=true and reset_token, got %+v", verifyResp.Data)
+	}
+
+	// Reusing OTP -> 403 (one-time use)
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password/verify", bytes.NewBufferString(fmt.Sprintf(`{"email":"user@aruna.org","otp":%q}`, resetOTP)))
+	rec = httptest.NewRecorder()
+	ctrl.VerifyForgotPasswordOTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("reused OTP got %d, want 403: %s", rec.Code, rec.Body.String())
+	}
+
+	// 6. Step 3: Weak password -> 400 (token NOT consumed yet)
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password/confirm", bytes.NewBufferString(fmt.Sprintf(`{"email":"user@aruna.org","reset_token":%q,"new_password":"weak"}`, verifyResp.Data.ResetToken)))
+	rec = httptest.NewRecorder()
+	ctrl.ConfirmForgotPassword(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("weak password got %d, want 400", rec.Code)
+	}
+
+	// Invalid reset_token -> 401
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password/confirm", bytes.NewBufferString(`{"email":"user@aruna.org","reset_token":"bogus-token","new_password":"StrongPassword1!"}`))
+	rec = httptest.NewRecorder()
+	ctrl.ConfirmForgotPassword(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("invalid token got %d, want 401", rec.Code)
+	}
+
+	// Valid confirm -> 200, updates password, consumes token, sets session cookie, logs PASSWORD_RESET_COMPLETED
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password/confirm", bytes.NewBufferString(fmt.Sprintf(`{"email":"user@aruna.org","reset_token":%q,"new_password":"StrongPassword1!"}`, verifyResp.Data.ResetToken)))
+	rec = httptest.NewRecorder()
+	ctrl.ConfirmForgotPassword(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid confirm got %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if pwUpdater.updatedUID != "uid-fp-staff" || pwUpdater.calls != 1 {
+		t.Fatalf("unexpected password updater call: %+v", pwUpdater)
+	}
+	if len(auditLog.entries) != 1 || auditLog.entries[0].Action != "PASSWORD_RESET_COMPLETED" {
+		t.Fatalf("expected PASSWORD_RESET_COMPLETED audit log, got %+v", auditLog.entries)
+	}
+	cookies := rec.Result().Cookies()
+	if len(cookies) == 0 || cookies[0].Name != sessionCookieName {
+		t.Fatalf("expected %s cookie after confirm, got %+v", sessionCookieName, cookies)
+	}
+	sessionCookie := cookies[0]
+
+	// Token replay -> 401 (immediately consumed)
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot-password/confirm", bytes.NewBufferString(fmt.Sprintf(`{"email":"user@aruna.org","reset_token":%q,"new_password":"AnotherStrong2!"}`, verifyResp.Data.ResetToken)))
+	rec = httptest.NewRecorder()
+	ctrl.ConfirmForgotPassword(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("replayed reset_token got %d, want 401", rec.Code)
+	}
+
+	// 7. Auto-login GetMe WITH the session cookie set by /confirm -> 200 (no second login OTP!)
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	req.Header.Set("Authorization", "Bearer fresh-token-after-reset")
+	req.AddCookie(sessionCookie)
+	rec = httptest.NewRecorder()
+	ctrl.GetMe(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("post-reset GetMe with cookie got %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+}

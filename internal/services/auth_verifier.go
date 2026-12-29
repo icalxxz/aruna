@@ -115,6 +115,25 @@ func (v *FirebaseTokenVerifier) VerifyAndResolve(ctx context.Context, idToken st
 	return ac, nil
 }
 
+// GetUserByEmail looks up a Firebase Auth user by email using the Firebase Admin SDK.
+// Returns (nil, nil) if the user is not found.
+func (v *FirebaseTokenVerifier) GetUserByEmail(ctx context.Context, email string) (*VerifiedIdentity, error) {
+	if v == nil || v.authClient == nil {
+		return nil, fmt.Errorf("firebase auth client is not initialized")
+	}
+	u, err := v.authClient.GetUserByEmail(ctx, strings.ToLower(strings.TrimSpace(email)))
+	if err != nil {
+		if auth.IsUserNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("firebase get user by email: %w", err)
+	}
+	return &VerifiedIdentity{
+		UID:   u.UID,
+		Email: strings.ToLower(strings.TrimSpace(u.Email)),
+	}, nil
+}
+
 // UpdatePassword updates a user's Firebase Auth password via Admin SDK
 // and revokes existing refresh tokens so old sessions must re-authenticate.
 func (v *FirebaseTokenVerifier) UpdatePassword(ctx context.Context, uid, newPassword string) error {

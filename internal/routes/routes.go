@@ -134,6 +134,12 @@ func NewRouter(deps Dependencies) http.Handler {
 		mux.HandleFunc("POST /api/v1/auth/logout", deps.AuthController.Logout)
 		mux.HandleFunc("POST /api/v1/auth/forgot-password/otp/request", deps.AuthController.RequestForgotPasswordOTP)
 		mux.HandleFunc("POST /api/v1/auth/forgot-password/reset", deps.AuthController.ResetPassword)
+		mux.HandleFunc("POST /api/v1/auth/forgot-password/request", deps.AuthController.RequestForgotPassword)
+		mux.HandleFunc("POST /api/v1/auth/forgot-password/verify", deps.AuthController.VerifyForgotPasswordOTP)
+		mux.HandleFunc("POST /api/v1/auth/forgot-password/confirm", deps.AuthController.ConfirmForgotPassword)
+		mux.HandleFunc("POST /auth/forgot-password/request", deps.AuthController.RequestForgotPassword)
+		mux.HandleFunc("POST /auth/forgot-password/verify", deps.AuthController.VerifyForgotPasswordOTP)
+		mux.HandleFunc("POST /auth/forgot-password/confirm", deps.AuthController.ConfirmForgotPassword)
 		mux.HandleFunc("POST /api/v1/members/join", deps.AuthController.Join)
 	} else {
 		mux.HandleFunc("POST /api/v1/auth/check-availability", notImplemented("auth/check-availability"))
@@ -145,6 +151,12 @@ func NewRouter(deps Dependencies) http.Handler {
 		mux.HandleFunc("POST /api/v1/auth/logout", notImplemented("auth/logout"))
 		mux.HandleFunc("POST /api/v1/auth/forgot-password/otp/request", notImplemented("auth/forgot-password/otp/request"))
 		mux.HandleFunc("POST /api/v1/auth/forgot-password/reset", notImplemented("auth/forgot-password/reset"))
+		mux.HandleFunc("POST /api/v1/auth/forgot-password/request", notImplemented("auth/forgot-password/request"))
+		mux.HandleFunc("POST /api/v1/auth/forgot-password/verify", notImplemented("auth/forgot-password/verify"))
+		mux.HandleFunc("POST /api/v1/auth/forgot-password/confirm", notImplemented("auth/forgot-password/confirm"))
+		mux.HandleFunc("POST /auth/forgot-password/request", notImplemented("auth/forgot-password/request"))
+		mux.HandleFunc("POST /auth/forgot-password/verify", notImplemented("auth/forgot-password/verify"))
+		mux.HandleFunc("POST /auth/forgot-password/confirm", notImplemented("auth/forgot-password/confirm"))
 		mux.HandleFunc("POST /api/v1/members/join", notImplemented("members/join"))
 	}
 	if deps.MemberController != nil {

@@ -15,12 +15,13 @@ import (
 )
 
 const (
-	colUsers             = "users"
-	colCompanies         = "companies"
-	colCompanyMembers    = "company_members"
-	colCodeRotationLogs  = "code_rotation_logs"
-	colCompanyAISettings = "company_ai_settings"
-	colOTPChallenges     = "otp_challenges"
+	colUsers               = "users"
+	colCompanies           = "companies"
+	colCompanyMembers      = "company_members"
+	colCodeRotationLogs    = "code_rotation_logs"
+	colCompanyAISettings   = "company_ai_settings"
+	colOTPChallenges       = "otp_challenges"
+	colPasswordResetTokens = "password_reset_tokens"
 )
 
 // FirestoreMemberRepo manages identity profiles, company memberships, and code rotation logs in Firestore.
@@ -729,4 +730,47 @@ func (r *FirestoreMemberRepo) GetLatestOTPChallenge(ctx context.Context, firebas
 		}
 	}
 	return latest, nil
+}
+
+// SavePasswordResetToken stores a hashed password reset token document keyed by token_hash.
+func (r *FirestoreMemberRepo) SavePasswordResetToken(ctx context.Context, token models.PasswordResetToken) error {
+	if r == nil || r.client == nil {
+		return fmt.Errorf("firestore client is not initialized")
+	}
+	_, err := r.client.Collection(colPasswordResetTokens).Doc(token.TokenHash).Set(ctx, token)
+	if err != nil {
+		return fmt.Errorf("save password reset token: %w", err)
+	}
+	return nil
+}
+
+// GetPasswordResetToken retrieves a hashed password reset token document by token_hash.
+func (r *FirestoreMemberRepo) GetPasswordResetToken(ctx context.Context, tokenHash string) (*models.PasswordResetToken, error) {
+	if r == nil || r.client == nil {
+		return nil, fmt.Errorf("firestore client is not initialized")
+	}
+	doc, err := r.client.Collection(colPasswordResetTokens).Doc(tokenHash).Get(ctx)
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return nil, fmt.Errorf("reset token not found")
+		}
+		return nil, fmt.Errorf("get password reset token: %w", err)
+	}
+	var rec models.PasswordResetToken
+	if err := doc.DataTo(&rec); err != nil {
+		return nil, fmt.Errorf("decode password reset token: %w", err)
+	}
+	return &rec, nil
+}
+
+// DeletePasswordResetToken immediately removes a consumed/expired password reset token document.
+func (r *FirestoreMemberRepo) DeletePasswordResetToken(ctx context.Context, tokenHash string) error {
+	if r == nil || r.client == nil {
+		return fmt.Errorf("firestore client is not initialized")
+	}
+	_, err := r.client.Collection(colPasswordResetTokens).Doc(tokenHash).Delete(ctx)
+	if err != nil && status.Code(err) != codes.NotFound {
+		return fmt.Errorf("delete password reset token: %w", err)
+	}
+	return nil
 }

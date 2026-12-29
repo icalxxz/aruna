@@ -344,6 +344,30 @@ func (s *OTPService) VerifyOTP(
 	return challenge, nil
 }
 
+// VerifyOTPByEmail validates a 5-digit OTP using the latest active challenge for (email, purpose).
+// Strictly enforces purpose separation, expiry, max attempts, and single-use invalidation.
+func (s *OTPService) VerifyOTPByEmail(
+	ctx context.Context,
+	email string,
+	purpose models.OTPPurpose,
+	otpInput string,
+) (*models.OTPChallenge, error) {
+	cleanOTP := strings.TrimSpace(otpInput)
+	normalizedEmail := strings.ToLower(strings.TrimSpace(email))
+	if !utils.IsValidEmail(normalizedEmail) || !IsValidNumericOTP5(cleanOTP) {
+		return nil, ErrOTPInvalid
+	}
+
+	latest, err := s.store.GetLatestOTPChallenge(ctx, "", normalizedEmail, purpose)
+	if err != nil || latest == nil {
+		return nil, ErrOTPNotFound
+	}
+	if latest.Purpose != purpose {
+		return nil, ErrOTPNotFound
+	}
+	return s.VerifyOTP(ctx, latest.ID, latest.FirebaseUID, normalizedEmail, purpose, cleanOTP)
+}
+
 func (s *OTPService) hashOTP(challengeID, otpCode string) string {
 	mac := hmac.New(sha256.New, []byte(s.secret))
 	mac.Write([]byte(challengeID))
