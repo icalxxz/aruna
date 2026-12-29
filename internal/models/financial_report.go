@@ -90,8 +90,10 @@ type FinancialReport struct {
 	Mode              OperatingMode         `json:"mode"`
 	PeriodFound       bool                  `json:"period_found"`
 	Period            *ReportPeriodInfo     `json:"period,omitempty"`
-	HasData           bool                  `json:"has_data"`
-	Message           string                `json:"message,omitempty"`
+	HasData           bool                   `json:"has_data"`
+	HasPostedJournals bool                   `json:"has_posted_journals"`
+	JournalCount      int                    `json:"journal_count"`
+	Message           string                 `json:"message,omitempty"`
 	RoleScope         string                `json:"role_scope"`
 	CanExport         bool                  `json:"can_export"`
 	Currency          string                `json:"currency"`

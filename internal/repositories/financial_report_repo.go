@@ -287,9 +287,15 @@ func (r *PostgresFinancialReportRepo) GetFinancialReport(
 		return nil, err
 	}
 
+	report.HasPostedJournals = queue.ApprovedPosted > 0
+	report.JournalCount = queue.Total
 	report.HasData = hasMovement || queue.ApprovedPosted > 0
 	if !report.HasData {
-		report.Message = "Belum ada jurnal yang disetujui & diposting (approved_posted) pada periode ini."
+		if queue.Total > 0 {
+			report.Message = fmt.Sprintf("Belum ada jurnal berstatus approved_posted pada periode ini (ditemukan %d jurnal masih dalam antrean review/draft).", queue.Total)
+		} else {
+			report.Message = "Belum ada jurnal yang disetujui & diposting (approved_posted) pada periode ini."
+		}
 	}
 
 	report.Summary = models.FinancialReportSummary{
