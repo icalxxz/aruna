@@ -121,6 +121,7 @@ func main() {
 	var crSubledgerStore controllers.ChangeRequestSubledgerStore
 	var crMasterStore controllers.ChangeRequestMasterStore
 	var cashflowRepo services.CashflowRepository
+	var financialReportStore controllers.FinancialReportStore
 	var auditStore services.AuditStore
 	var auditQueryStore controllers.AuditQueryStore
 	var forecastStore controllers.ForecastStore
@@ -134,6 +135,7 @@ func main() {
 		journalRepo = pgJournalRepo
 		crJournalStore = pgJournalRepo
 		cashflowRepo = repositories.NewPostgresCashflowRepo(dbPool)
+		financialReportStore = repositories.NewPostgresFinancialReportRepo(dbPool)
 		pgAuditRepo := repositories.NewPostgresAuditRepo(dbPool)
 		auditStore = pgAuditRepo
 		auditQueryStore = pgAuditRepo
@@ -155,6 +157,7 @@ func main() {
 	}
 	cashflowSvc := services.NewCashflowService(cashflowRepo)
 	cashflowCtrl := controllers.NewCashflowController(cashflowSvc)
+	financialReportCtrl := controllers.NewFinancialReportController(financialReportStore)
 	auditSvc := services.NewAuditService(rules, cfg.AIModel, geminiClient, auditStore)
 	auditCtrl := controllers.NewAuditController(auditSvc, cashflowSvc, auditQueryStore, geminiClient, rules)
 	aiSettingsCtrl := controllers.NewAISettingsController(memberRepo, cfg.GeminiAPIKey != "")
@@ -219,6 +222,7 @@ func main() {
 		WorkspaceOpsController:      workspaceOpsCtrl,
 		JournalController:           journalCtrl,
 		CashflowController:          cashflowCtrl,
+		FinancialReportController:   financialReportCtrl,
 		AuditController:             auditCtrl,
 		AISettingsController:        aiSettingsCtrl,
 		ForecastController:          forecastCtrl,

@@ -29,7 +29,8 @@ type Dependencies struct {
 	MemberController   *controllers.MemberController
 	WorkspaceOpsController *controllers.WorkspaceOpsController
 	JournalController  *controllers.JournalController
-	CashflowController *controllers.CashflowController
+	CashflowController          *controllers.CashflowController
+	FinancialReportController   *controllers.FinancialReportController
 	AuditController             *controllers.AuditController
 	AISettingsController        *controllers.AISettingsController
 	ForecastController          *controllers.ForecastController
@@ -234,6 +235,13 @@ func NewRouter(deps Dependencies) http.Handler {
 		mux.Handle("GET /api/v1/cashflow/quarterly", withRoles(deps.CashflowController.GetQuarterly, models.RoleAdmin, models.RoleSupervisor))
 	} else {
 		mux.HandleFunc("GET /api/v1/cashflow/quarterly", notImplemented("cashflow/quarterly"))
+	}
+	if deps.FinancialReportController != nil {
+		mux.Handle("GET /api/v1/reports/financial", withRoles(deps.FinancialReportController.GetFinancialReport, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff, models.RoleExecutive))
+		mux.Handle("GET /api/v1/reports/financial/export", withRoles(deps.FinancialReportController.ExportFinancialReport, models.RoleAdmin, models.RoleSupervisor, models.RoleExecutive))
+	} else {
+		mux.HandleFunc("GET /api/v1/reports/financial", notImplemented("reports/financial"))
+		mux.HandleFunc("GET /api/v1/reports/financial/export", notImplemented("reports/financial/export"))
 	}
 
 	// AI Audits, Chat & 1Q Forecast
