@@ -147,9 +147,25 @@ func (c *ForecastController) Create1Q(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if effectiveGenerator != nil {
+		promptScenarios := make(map[models.ForecastScenarioKey]map[string]any, len(result.Scenarios))
+		for k, s := range result.Scenarios {
+			promptScenarios[k] = map[string]any{
+				"scenario":          s.Scenario,
+				"projected_inflow":  s.ProjectedInflow.String(),
+				"projected_outflow": s.ProjectedOutflow.String(),
+				"projected_net":     s.ProjectedNet.String(),
+				"projected_closing": s.ProjectedClosing.String(),
+				"cash_crunch_risk":  s.CashCrunchRisk,
+			}
+		}
+		promptScenariosJSON, _ := json.Marshal(map[string]any{
+			"unit":      "IDR_DECIMAL_STRING",
+			"scenarios": promptScenarios,
+		})
 		prompt := "Berikan ringkasan naratif singkat (Bahasa Indonesia) mengenai proyeksi arus kas 1Q berikut. " +
+			"Semua angka sudah dalam satuan RUPIAH (string desimal 2 angka di belakang koma). " +
 			"WAJIB tandai sebagai ESTIMASI / SKENARIO (conservative, base, optimistic) dan JANGAN mengubah angka:\n" +
-			string(scenariosJSON)
+			string(promptScenariosJSON)
 		if text, genErr := effectiveGenerator.GenerateChat(r.Context(), effectiveSystemRules, prompt); genErr == nil && strings.TrimSpace(text) != "" {
 			narrativeText = text
 		}

@@ -160,6 +160,7 @@ func main() {
 	financialReportCtrl := controllers.NewFinancialReportController(financialReportStore)
 	auditSvc := services.NewAuditService(rules, cfg.AIModel, geminiClient, auditStore)
 	auditCtrl := controllers.NewAuditController(auditSvc, cashflowSvc, auditQueryStore, geminiClient, rules)
+	auditCtrl.SetFinancialReportStore(financialReportStore)
 	aiSettingsCtrl := controllers.NewAISettingsController(memberRepo, cfg.GeminiAPIKey != "")
 	forecastCtrl := controllers.NewForecastController(rules, cfg.AIModel, geminiClient, forecastStore)
 	if memberRepo != nil {
