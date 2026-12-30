@@ -215,7 +215,15 @@ func main() {
 		changeRequestCtrl.SetAuditLogger(auditLogRepo)
 	}
 
+	var agentCtrl *controllers.AgentController
+	if dbPool != nil && memberRepo != nil {
+		agentCtrl = &controllers.AgentController{
+			Agent: &services.AuditAgent{Planner: geminiClient, Journals: journalRepo, Cashflow: cashflowSvc},
+			Runs:  repositories.NewAgentRunRepo(dbPool), Tasks: memberRepo,
+		}
+	}
 	handler := routes.NewRouter(routes.Dependencies{
+		AgentController:             agentCtrl,
 		Config:                      cfg,
 		DB:                          dbPool,
 		AIRules:                     rules,

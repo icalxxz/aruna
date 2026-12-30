@@ -17,18 +17,19 @@ import (
 
 // Dependencies holds shared runtime dependencies for HTTP routing.
 type Dependencies struct {
-	Config             *config.Config
-	DB                 *pgxpool.Pool
-	AIRules            *ai.RuleBundle
-	GeminiClient       *ai.GeminiClient
-	EmailService       *services.EmailService
-	MemberCache        *middleware.MemberCache
-	Verifier           middleware.TokenVerifier
-	AuthController     *controllers.AuthController
-	CodeController     *controllers.CodeController
-	MemberController   *controllers.MemberController
-	WorkspaceOpsController *controllers.WorkspaceOpsController
-	JournalController  *controllers.JournalController
+	AgentController             *controllers.AgentController
+	Config                      *config.Config
+	DB                          *pgxpool.Pool
+	AIRules                     *ai.RuleBundle
+	GeminiClient                *ai.GeminiClient
+	EmailService                *services.EmailService
+	MemberCache                 *middleware.MemberCache
+	Verifier                    middleware.TokenVerifier
+	AuthController              *controllers.AuthController
+	CodeController              *controllers.CodeController
+	MemberController            *controllers.MemberController
+	WorkspaceOpsController      *controllers.WorkspaceOpsController
+	JournalController           *controllers.JournalController
 	CashflowController          *controllers.CashflowController
 	FinancialReportController   *controllers.FinancialReportController
 	AuditController             *controllers.AuditController
@@ -256,6 +257,11 @@ func NewRouter(deps Dependencies) http.Handler {
 		mux.HandleFunc("GET /api/v1/reports/financial/export", notImplemented("reports/financial/export"))
 	}
 
+	if deps.AgentController != nil {
+		mux.Handle("POST /api/v1/agent/runs", withRoles(deps.AgentController.Start, models.RoleAdmin, models.RoleSupervisor))
+		mux.Handle("GET /api/v1/agent/runs", withRoles(deps.AgentController.List, models.RoleAdmin, models.RoleSupervisor))
+		mux.Handle("POST /api/v1/agent/runs/{id}/review", adminOnly(deps.AgentController.Review))
+	}
 	// AI Audits, Chat & 1Q Forecast
 	if deps.AuditController != nil {
 		mux.Handle("POST /api/v1/audits/run", withRoles(deps.AuditController.RunAudit, models.RoleAdmin, models.RoleSupervisor))
