@@ -100,20 +100,33 @@ func (a *AuditAgent) Run(ctx context.Context, company, period, goal string) (*Ag
 					count++
 				}
 			}
+			if run.Metrics == nil {
+				run.Metrics = &models.AgentMetrics{}
+			}
+			run.Metrics.JournalCount = count
 			result = fmt.Sprintf("%d jurnal posted pada periode", count)
 		case "calculate_cashflow":
 			snap, e := a.Cashflow.GetQuarterly(ctx, company, period)
 			if e != nil {
 				return nil, e
 			}
+			if run.Metrics == nil {
+				run.Metrics = &models.AgentMetrics{}
+			}
+			run.Metrics.CashIn = snap.CashInflow.String()
+			run.Metrics.CashOut = snap.CashOutflow.String()
+			run.Metrics.NetCash = snap.NetCashflow.String()
+			run.Metrics.ClosingCash = snap.ClosingCash.String()
 			result = fmt.Sprintf("Kas masuk %s, keluar %s, bersih %s, saldo akhir %s IDR", snap.CashInflow.String(), snap.CashOutflow.String(), snap.NetCashflow.String(), snap.ClosingCash.String())
 		case "analyze_financial_metrics":
 			snap, e := a.Cashflow.GetQuarterly(ctx, company, period)
 			if e != nil {
 				return nil, e
 			}
+			run.Summary = "Arus kas bersih tidak negatif pada periode ini. Tetap tinjau konteks jurnal untuk menilai kebutuhan tindak lanjut."
 			result = "Arus kas bersih tidak negatif. Periksa hasil dan konteks jurnal."
 			if snap.NetCashflow < 0 {
+				run.Summary = "Arus kas bersih negatif pada periode ini. Pertimbangkan peninjauan arus kas dan jurnal terkait."
 				result = "Arus kas bersih negatif. Pertimbangkan review arus kas."
 			}
 		case "propose_review_task":

@@ -10,7 +10,17 @@ type AgentProposal struct {
 	Title  string `json:"title"`
 	Reason string `json:"reason"`
 }
+type AgentMetrics struct {
+	JournalCount int    `json:"journal_count"`
+	CashIn       string `json:"cash_in"`
+	CashOut      string `json:"cash_out"`
+	NetCash      string `json:"net_cash"`
+	ClosingCash  string `json:"closing_cash"`
+}
+
 type AgentRun struct {
+	Summary    string         `json:"summary,omitempty"`
+	Metrics    *AgentMetrics  `json:"metrics,omitempty"`
 	ID         string         `json:"id"`
 	CompanyID  string         `json:"company_id"`
 	PeriodID   string         `json:"period_id"`
