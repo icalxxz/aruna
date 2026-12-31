@@ -49,6 +49,8 @@ type CompanyAISettings struct {
 
 // CompanyAISettingsView is the safe API response DTO for company AI settings.
 type CompanyAISettingsView struct {
+	ServerProvider        string         `json:"server_provider"`
+	ServerModel           string         `json:"server_model"`
 	CompanyID             string         `json:"company_id"`
 	HasCustomAPIKey       bool           `json:"has_custom_api_key"`
 	MaskedAPIKey          string         `json:"masked_api_key,omitempty"`

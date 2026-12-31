@@ -167,7 +167,7 @@ func (c *AuditController) resolveCompanyAI(ctx context.Context, companyID string
 	if err != nil || settings == nil {
 		return client, rules
 	}
-	if strings.TrimSpace(settings.GeminiAPIKey) != "" {
+	if (client == nil || !client.External()) && strings.TrimSpace(settings.GeminiAPIKey) != "" {
 		model := ""
 		if client != nil {
 			model = client.Model

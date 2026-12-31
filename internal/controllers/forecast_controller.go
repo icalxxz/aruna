@@ -138,7 +138,7 @@ func (c *ForecastController) Create1Q(w http.ResponseWriter, r *http.Request) {
 	effectiveSystemRules := c.rules.SystemRules
 	if c.aiSettings != nil {
 		if settings, sErr := c.aiSettings.GetCompanyAISettings(r.Context(), ac.CompanyID); sErr == nil && settings != nil {
-			if strings.TrimSpace(settings.GeminiAPIKey) != "" {
+			if active, ok := c.generator.(*ai.GeminiClient); (!ok || !active.External()) && strings.TrimSpace(settings.GeminiAPIKey) != "" {
 				effectiveGenerator = ai.NewGeminiClient(settings.GeminiAPIKey, c.modelName, 45*time.Second, 1)
 			}
 			if settings.UseCustomRules {

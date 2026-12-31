@@ -18,6 +18,9 @@ type AgentCall struct {
 // NextAgentCall asks Gemini to select one of the currently available business tools.
 func (c *GeminiClient) NextAgentCall(ctx context.Context, prompt string, allowed []string) (AgentCall, error) {
 	var result AgentCall
+	if c.External() {
+		return c.providerAgentCall(ctx, prompt, allowed)
+	}
 	if c == nil || c.APIKey == "" {
 		return result, fmt.Errorf("AI belum dikonfigurasi")
 	}

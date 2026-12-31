@@ -22,6 +22,8 @@ type AISettingsStore interface {
 type AISettingsController struct {
 	store               AISettingsStore
 	serverDefaultAPIKey bool
+	serverProvider      string
+	serverModel         string
 	auditLog            AuditLogger
 }
 
@@ -31,6 +33,11 @@ func NewAISettingsController(store AISettingsStore, serverDefaultAPIKey bool) *A
 		store:               store,
 		serverDefaultAPIKey: serverDefaultAPIKey,
 	}
+}
+
+func (c *AISettingsController) SetProvider(provider, model string) {
+	c.serverProvider = provider
+	c.serverModel = model
 }
 
 // SetAuditLogger attaches an optional append-only audit_logs writer.
@@ -221,6 +228,8 @@ func (c *AISettingsController) ResetCustomRules(w http.ResponseWriter, r *http.R
 func (c *AISettingsController) toView(companyID string, s *models.CompanyAISettings) models.CompanyAISettingsView {
 	view := models.CompanyAISettingsView{
 		CompanyID:             companyID,
+		ServerProvider:        c.serverProvider,
+		ServerModel:           c.serverModel,
 		ServerDefaultKeyReady: c.serverDefaultAPIKey,
 	}
 	if s == nil {

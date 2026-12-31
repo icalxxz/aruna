@@ -37,7 +37,11 @@ func main() {
 		log.Printf("loaded AI rules version=%s sha256=%s", rules.Version, rules.RulesSHA256)
 	}
 
-	geminiClient := ai.NewGeminiClient(cfg.GeminiAPIKey, cfg.AIModel, cfg.AITimeout, cfg.AIMaxRetries)
+	geminiClient, err := ai.NewConfiguredClient(cfg.GeminiAPIKey, cfg.AIModel, cfg.AITimeout, cfg.AIMaxRetries)
+	if err != nil {
+		log.Fatal(err)
+	}
+	cfg.AIModel = geminiClient.Model
 	emailService := services.NewEmailService(cfg.ResendAPIKey, cfg.ResendFromEmail, cfg.AppEnv)
 	memberCache := middleware.NewMemberCache(cfg.MemberCacheTTL)
 
@@ -167,7 +171,12 @@ func main() {
 	auditSvc := services.NewAuditService(rules, cfg.AIModel, geminiClient, auditStore)
 	auditCtrl := controllers.NewAuditController(auditSvc, cashflowSvc, auditQueryStore, geminiClient, rules)
 	auditCtrl.SetFinancialReportStore(financialReportStore)
-	aiSettingsCtrl := controllers.NewAISettingsController(memberRepo, cfg.GeminiAPIKey != "")
+	aiSettingsCtrl := controllers.NewAISettingsController(memberRepo, geminiClient.APIKey != "")
+	provider := geminiClient.Provider
+	if provider == "" {
+		provider = "gemini"
+	}
+	aiSettingsCtrl.SetProvider(provider, geminiClient.Model)
 	forecastCtrl := controllers.NewForecastController(rules, cfg.AIModel, geminiClient, forecastStore)
 	if memberRepo != nil {
 		auditCtrl.SetAISettingsStore(memberRepo)

@@ -15,6 +15,7 @@ const defaultGeminiBaseURL = "https://generativelanguage.googleapis.com"
 
 // GeminiClient calls the Gemini REST API with structured JSON output, timeout, and bounded retries.
 type GeminiClient struct {
+	Provider   string
 	APIKey     string
 	Model      string
 	BaseURL    string
@@ -45,9 +46,9 @@ func NewGeminiClient(apiKey, model string, timeout time.Duration, maxRetries int
 }
 
 type geminiRequest struct {
-	SystemInstruction *geminiContent    `json:"systemInstruction,omitempty"`
-	Contents          []geminiContent   `json:"contents"`
-	GenerationConfig  *geminiGenConfig  `json:"generationConfig,omitempty"`
+	SystemInstruction *geminiContent   `json:"systemInstruction,omitempty"`
+	Contents          []geminiContent  `json:"contents"`
+	GenerationConfig  *geminiGenConfig `json:"generationConfig,omitempty"`
 }
 
 type geminiContent struct {
@@ -78,6 +79,20 @@ type geminiResponse struct {
 // GenerateAudit sends a grounded audit prompt to Gemini using the versioned RuleBundle
 // and parses the structured JSON AuditOutput. Call VerifyAuditOutput before persisting!
 func (c *GeminiClient) GenerateAudit(ctx context.Context, rules *RuleBundle, prompt string) (*AuditOutput, error) {
+	if c.External() {
+		if rules == nil || strings.TrimSpace(prompt) == "" {
+			return nil, fmt.Errorf("rules and prompt required")
+		}
+		raw, err := c.providerChat(ctx, rules.SystemRules+"\nReturn only JSON matching this schema: "+string(rules.ResponseSchema), prompt)
+		if err != nil {
+			return nil, err
+		}
+		var out AuditOutput
+		if err = json.Unmarshal([]byte(raw), &out); err != nil {
+			return nil, fmt.Errorf("invalid audit JSON: %w", err)
+		}
+		return &out, nil
+	}
 	if c == nil || c.APIKey == "" {
 		return nil, fmt.Errorf("GEMINI_API_KEY is not configured")
 	}
@@ -121,6 +136,9 @@ func (c *GeminiClient) GenerateAudit(ctx context.Context, rules *RuleBundle, pro
 
 // GenerateChat answers a read-only contextual question grounded in the provided snapshot prompt.
 func (c *GeminiClient) GenerateChat(ctx context.Context, systemRules, prompt string) (string, error) {
+	if c.External() {
+		return c.providerChat(ctx, systemRules, prompt)
+	}
 	if c == nil || c.APIKey == "" {
 		return "", fmt.Errorf("GEMINI_API_KEY is not configured")
 	}
