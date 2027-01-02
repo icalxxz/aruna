@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"strings"
@@ -99,12 +100,16 @@ func (s *EmailService) SendCompanyCodeEmail(ctx context.Context, req CodeEmailRe
 	}
 	defer resp.Body.Close()
 
-	bodyBytes, err := io.ReadAll(resp.Body)
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return "", fmt.Errorf("read resend response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("resend error (%d): %s", resp.StatusCode, string(bodyBytes))
+		snippet := string(bodyBytes)
+		if len(snippet) > 300 {
+			snippet = snippet[:300]
+		}
+		return "", fmt.Errorf("resend error (%d): %s", resp.StatusCode, snippet)
 	}
 
 	var result struct {
@@ -115,29 +120,37 @@ func (s *EmailService) SendCompanyCodeEmail(ctx context.Context, req CodeEmailRe
 }
 
 func formatCodeEmail(req CodeEmailRequest) (string, string) {
-	company := strings.TrimSpace(req.CompanyName)
+	company := html.EscapeString(strings.TrimSpace(req.CompanyName))
 	if company == "" {
 		company = "aruna.org"
 	}
+	safeCycle := html.EscapeString(req.CycleID)
+	safeCode := html.EscapeString(req.PlaintextCode)
 	if req.RotationType == models.RotationManualAntiLeak {
-		subject := fmt.Sprintf("[%s] Pembaruan Kode Akses Darurat (Anti-Bocor)", company)
-		html := fmt.Sprintf(
+		subject := fmt.Sprintf("[%s] Pembaruan Kode Akses Darurat (Anti-Bocor)", strings.TrimSpace(req.CompanyName))
+		if strings.TrimSpace(req.CompanyName) == "" {
+			subject = "[aruna.org] Pembaruan Kode Akses Darurat (Anti-Bocor)"
+		}
+		htmlBody := fmt.Sprintf(
 			"<p>Halo,</p><p>Admin telah merotasi kode akses perusahaan secara manual (%s).</p>"+
 				"<p><strong>Kode Baru:</strong> <code>%s</code></p>"+
 				"<p>Seluruh karyawan diwajibkan melakukan login/verifikasi ulang.</p>",
-			req.CycleID, req.PlaintextCode,
+			safeCycle, safeCode,
 		)
-		return subject, html
+		return subject, htmlBody
 	}
 
-	subject := fmt.Sprintf("[%s] Rotasi Kode Akses Rutin (%s)", company, req.CycleID)
-	html := fmt.Sprintf(
+	subject := fmt.Sprintf("[%s] Rotasi Kode Akses Rutin (%s)", strings.TrimSpace(req.CompanyName), req.CycleID)
+	if strings.TrimSpace(req.CompanyName) == "" {
+		subject = fmt.Sprintf("[aruna.org] Rotasi Kode Akses Rutin (%s)", req.CycleID)
+	}
+	htmlBody := fmt.Sprintf(
 		"<p>Halo,</p><p>Berikut kode akses perusahaan terbaru untuk siklus rutin <strong>%s</strong>.</p>"+
 			"<p><strong>Kode Baru:</strong> <code>%s</code></p>"+
 			"<p>Seluruh pengguna (termasuk Admin) diwajibkan melakukan login/verifikasi ulang.</p>",
-		req.CycleID, req.PlaintextCode,
+		safeCycle, safeCode,
 	)
-	return subject, html
+	return subject, htmlBody
 }
 
 // EventEmailRequest holds parameters for deduplicated enterprise notification emails.
@@ -195,12 +208,16 @@ func (s *EmailService) SendEventEmail(ctx context.Context, req EventEmailRequest
 	}
 	defer resp.Body.Close()
 
-	bodyBytes, err := io.ReadAll(resp.Body)
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return "", fmt.Errorf("read resend response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("resend error (%d): %s", resp.StatusCode, string(bodyBytes))
+		snippet := string(bodyBytes)
+		if len(snippet) > 300 {
+			snippet = snippet[:300]
+		}
+		return "", fmt.Errorf("resend error (%d): %s", resp.StatusCode, snippet)
 	}
 	var result struct {
 		ID string `json:"id"`
@@ -238,7 +255,7 @@ func (s *EmailService) SendOTPEmail(ctx context.Context, req OTPEmailRequest) (s
 	}
 	greeting := "Halo,"
 	if name := strings.TrimSpace(req.RecipientName); name != "" {
-		greeting = fmt.Sprintf("Halo %s,", name)
+		greeting = fmt.Sprintf("Halo %s,", html.EscapeString(name))
 	}
 
 	var subject, actionLine string
@@ -255,7 +272,7 @@ func (s *EmailService) SendOTPEmail(ctx context.Context, req OTPEmailRequest) (s
 			"<p style=\"font-size:24px;font-weight:700;letter-spacing:6px;margin:16px 0;\"><code>%s</code></p>"+
 			"<p>Kode ini berlaku selama <strong>%d menit</strong> dan hanya dapat digunakan satu kali.</p>"+
 			"<p>Jika Anda tidak merasa melakukan permintaan ini, abaikan email ini.</p>",
-		greeting, actionLine, req.OTPCode, ttlMinutes,
+		greeting, actionLine, html.EscapeString(req.OTPCode), ttlMinutes,
 	)
 
 	return s.SendEventEmail(ctx, EventEmailRequest{

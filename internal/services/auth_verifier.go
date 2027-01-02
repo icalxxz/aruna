@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"firebase.google.com/go/v4/auth"
 
@@ -11,6 +12,15 @@ import (
 	"backend/internal/models"
 	"backend/internal/repositories"
 )
+
+const firebaseCallTimeout = 10 * time.Second
+
+func withFirebaseTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, firebaseCallTimeout)
+}
 
 // FirebaseTokenVerifier implements middleware.TokenVerifier using Firebase Admin SDK,
 // FirestoreMemberRepo, and MemberCache (with short TTL + explicit invalidation).
@@ -57,7 +67,9 @@ func (v *FirebaseTokenVerifier) VerifyIDToken(ctx context.Context, idToken strin
 	if v == nil || v.authClient == nil {
 		return nil, fmt.Errorf("firebase auth client is not initialized")
 	}
-	decoded, err := v.authClient.VerifyIDToken(ctx, idToken)
+	fbCtx, cancel := withFirebaseTimeout(ctx)
+	defer cancel()
+	decoded, err := v.authClient.VerifyIDToken(fbCtx, idToken)
 	if err != nil {
 		return nil, wrapVerifyTokenError(err)
 	}
@@ -73,7 +85,9 @@ func (v *FirebaseTokenVerifier) VerifyAndResolve(ctx context.Context, idToken st
 	if v == nil || v.authClient == nil {
 		return nil, fmt.Errorf("firebase auth client is not initialized")
 	}
-	decoded, err := v.authClient.VerifyIDToken(ctx, idToken)
+	fbCtx, cancel := withFirebaseTimeout(ctx)
+	defer cancel()
+	decoded, err := v.authClient.VerifyIDToken(fbCtx, idToken)
 	if err != nil {
 		return nil, wrapVerifyTokenError(err)
 	}
@@ -121,7 +135,9 @@ func (v *FirebaseTokenVerifier) GetUserByEmail(ctx context.Context, email string
 	if v == nil || v.authClient == nil {
 		return nil, fmt.Errorf("firebase auth client is not initialized")
 	}
-	u, err := v.authClient.GetUserByEmail(ctx, strings.ToLower(strings.TrimSpace(email)))
+	fbCtx, cancel := withFirebaseTimeout(ctx)
+	defer cancel()
+	u, err := v.authClient.GetUserByEmail(fbCtx, strings.ToLower(strings.TrimSpace(email)))
 	if err != nil {
 		if auth.IsUserNotFound(err) {
 			return nil, nil
@@ -140,10 +156,12 @@ func (v *FirebaseTokenVerifier) UpdatePassword(ctx context.Context, uid, newPass
 	if v == nil || v.authClient == nil {
 		return fmt.Errorf("firebase auth client is not initialized")
 	}
+	fbCtx, cancel := withFirebaseTimeout(ctx)
+	defer cancel()
 	params := (&auth.UserToUpdate{}).Password(newPassword)
-	if _, err := v.authClient.UpdateUser(ctx, uid, params); err != nil {
+	if _, err := v.authClient.UpdateUser(fbCtx, uid, params); err != nil {
 		return fmt.Errorf("update firebase password: %w", err)
 	}
-	_ = v.authClient.RevokeRefreshTokens(ctx, uid)
+	_ = v.authClient.RevokeRefreshTokens(fbCtx, uid)
 	return nil
 }

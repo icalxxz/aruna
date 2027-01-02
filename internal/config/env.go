@@ -46,6 +46,8 @@ type Config struct {
 	AIRulesVersion         string
 	ForecastHorizonDays    int
 	AIAnomalyRiskThreshold int
+	AIKeyEncryptionKey     string
+	AIAllowLocalURLs       bool
 }
 
 // Load reads .env (if present) and parses configuration with sensible defaults for development.
@@ -69,11 +71,13 @@ func Load() (*Config, error) {
 		OTPSecret:       strings.TrimSpace(os.Getenv("OTP_SECRET")),
 		CodePepper:      strings.TrimSpace(os.Getenv("CODE_PEPPER")),
 
-		AIProvider:     getEnv("AI_PROVIDER", "gemini"),
-		GeminiAPIKey:   strings.TrimSpace(os.Getenv("GEMINI_API_KEY")),
-		AIModel:        getEnv("AI_MODEL", "gemini-2.5-flash"),
-		AIRulesDir:     getEnv("AI_RULES_DIR", "./internal/ai/rules"),
-		AIRulesVersion: getEnv("AI_RULES_VERSION", "v1.0.0"),
+		AIProvider:         getEnv("AI_PROVIDER", "gemini"),
+		GeminiAPIKey:       strings.TrimSpace(os.Getenv("GEMINI_API_KEY")),
+		AIModel:            getEnv("AI_MODEL", "gemini-2.5-flash"),
+		AIRulesDir:         getEnv("AI_RULES_DIR", "./internal/ai/rules"),
+		AIRulesVersion:     getEnv("AI_RULES_VERSION", "v1.0.0"),
+		AIKeyEncryptionKey: strings.TrimSpace(os.Getenv("AI_KEY_ENCRYPTION_KEY")),
+		AIAllowLocalURLs:   strings.EqualFold(strings.TrimSpace(os.Getenv("AI_ALLOW_LOCAL_URLS")), "true"),
 
 		CORSAllowedOrigins: parseCSVEnv("CORS_ALLOWED_ORIGINS", []string{
 			"http://localhost:5173",

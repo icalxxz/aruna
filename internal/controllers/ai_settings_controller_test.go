@@ -45,6 +45,7 @@ func fullQuestionnairePayload(score int) map[string]int {
 func TestAISettingsValidationAndDefaultFallback(t *testing.T) {
 	store := &stubAISettingsStore{}
 	ctrl := NewAISettingsController(store, true)
+	ctrl.SetEncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
 	admin := &models.AuthContext{
 		FirebaseUID: "adm-1",
 		CompanyID:   "comp-1",
@@ -112,6 +113,9 @@ func TestAISettingsValidationAndDefaultFallback(t *testing.T) {
 	}
 
 	saved, _ := store.GetCompanyAISettings(context.Background(), "comp-1")
+	if !strings.HasPrefix(saved.GeminiAPIKey, "enc:v1:") || strings.Contains(saved.GeminiAPIKey, "AIzaSyCustomTestKey1234567890") {
+		t.Fatalf("expected API key to be encrypted at rest with enc:v1:, got %q", saved.GeminiAPIKey)
+	}
 	built := models.BuildCustomSystemRules("BASE_RULES", saved)
 	if !strings.Contains(built, "Prioritaskan deteksi transaksi") || !strings.Contains(built, "Sangat Penting") {
 		t.Fatalf("expected custom rules to include description and scale labels, got %q", built)
@@ -128,5 +132,23 @@ func TestAISettingsValidationAndDefaultFallback(t *testing.T) {
 	afterReset, _ := store.GetCompanyAISettings(context.Background(), "comp-1")
 	if models.BuildCustomSystemRules("BASE_RULES", afterReset) != "BASE_RULES" {
 		t.Fatalf("expected fallback to BASE_RULES after reset")
+	}
+
+	// 6. Enforce Lean mode restrictions server-side
+	ctrl.SetModeLookup(func(string) models.OperatingMode { return models.ModeLean })
+	leanBody, _ := json.Marshal(map[string]any{"provider": "openai", "api_key": "sk-12345678901234567890"})
+	reqLean := httptest.NewRequest(http.MethodPut, "/api/v1/ai/settings", bytes.NewReader(leanBody))
+	reqLean = reqLean.WithContext(middleware.WithAuthContext(reqLean.Context(), admin))
+	recLean := httptest.NewRecorder()
+	ctrl.UpdateSettings(recLean, reqLean)
+	if recLean.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 in Lean mode on UpdateSettings, got %d", recLean.Code)
+	}
+	reqLeanReset := httptest.NewRequest(http.MethodDelete, "/api/v1/ai/settings/rules", nil)
+	reqLeanReset = reqLeanReset.WithContext(middleware.WithAuthContext(reqLeanReset.Context(), admin))
+	recLeanReset := httptest.NewRecorder()
+	ctrl.ResetCustomRules(recLeanReset, reqLeanReset)
+	if recLeanReset.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 in Lean mode on ResetCustomRules, got %d", recLeanReset.Code)
 	}
 }

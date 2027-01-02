@@ -25,7 +25,8 @@ func CORSWithOrigins(allowedOrigins []string) func(http.Handler) http.Handler {
 	allowed := make(map[string]struct{}, len(allowedOrigins))
 	for _, o := range allowedOrigins {
 		norm := strings.TrimRight(strings.TrimSpace(o), "/")
-		if norm != "" {
+		// Never allow wildcard "*" when credentials (HttpOnly cookies) are enabled.
+		if norm != "" && norm != "*" {
 			allowed[norm] = struct{}{}
 		}
 	}
@@ -34,10 +35,10 @@ func CORSWithOrigins(allowedOrigins []string) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			origin := strings.TrimRight(strings.TrimSpace(r.Header.Get("Origin")), "/")
 			if origin != "" {
+				w.Header().Add("Vary", "Origin")
 				if _, ok := allowed[origin]; ok {
 					w.Header().Set("Access-Control-Allow-Origin", origin)
 					w.Header().Set("Access-Control-Allow-Credentials", "true")
-					w.Header().Add("Vary", "Origin")
 				}
 			}
 			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Member-Version")

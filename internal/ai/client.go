@@ -165,7 +165,7 @@ func (c *GeminiClient) doGenerateWithRetry(ctx context.Context, payload []byte) 
 	if baseURL == "" {
 		baseURL = defaultGeminiBaseURL
 	}
-	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent?key=%s", baseURL, c.Model, c.APIKey)
+	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent", baseURL, c.Model)
 
 	client := c.HTTPClient
 	if client == nil {
@@ -191,15 +191,17 @@ func (c *GeminiClient) doGenerateWithRetry(ctx context.Context, payload []byte) 
 			return "", fmt.Errorf("build gemini request: %w", err)
 		}
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("x-goog-api-key", c.APIKey)
 
 		resp, err := client.Do(req)
 		if err != nil {
 			cancel()
-			lastErr = fmt.Errorf("gemini request failed (attempt %d/%d): %w", attempt+1, attempts, err)
+			sanitized := strings.ReplaceAll(err.Error(), c.APIKey, "[REDACTED]")
+			lastErr = fmt.Errorf("gemini request failed (attempt %d/%d): %s", attempt+1, attempts, sanitized)
 			continue
 		}
 
-		bodyBytes, readErr := io.ReadAll(resp.Body)
+		bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		resp.Body.Close()
 		cancel()
 		if readErr != nil {
@@ -208,11 +210,11 @@ func (c *GeminiClient) doGenerateWithRetry(ctx context.Context, payload []byte) 
 		}
 
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-			lastErr = fmt.Errorf("gemini transient error (%d): %s", resp.StatusCode, string(bodyBytes))
+			lastErr = fmt.Errorf("gemini transient error (%d)", resp.StatusCode)
 			continue
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return "", fmt.Errorf("gemini API error (%d): %s", resp.StatusCode, string(bodyBytes))
+			return "", fmt.Errorf("gemini API error (%d)", resp.StatusCode)
 		}
 
 		var parsed geminiResponse

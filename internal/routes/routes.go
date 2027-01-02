@@ -17,19 +17,19 @@ import (
 
 // Dependencies holds shared runtime dependencies for HTTP routing.
 type Dependencies struct {
-	AgentController             *controllers.AgentController
-	Config                      *config.Config
-	DB                          *pgxpool.Pool
-	AIRules                     *ai.RuleBundle
-	GeminiClient                *ai.GeminiClient
-	EmailService                *services.EmailService
-	MemberCache                 *middleware.MemberCache
-	Verifier                    middleware.TokenVerifier
-	AuthController              *controllers.AuthController
-	CodeController              *controllers.CodeController
-	MemberController            *controllers.MemberController
-	WorkspaceOpsController      *controllers.WorkspaceOpsController
-	JournalController           *controllers.JournalController
+ AgentController *controllers.AgentController
+	Config             *config.Config
+	DB                 *pgxpool.Pool
+	AIRules            *ai.RuleBundle
+	GeminiClient       *ai.GeminiClient
+	EmailService       *services.EmailService
+	MemberCache        *middleware.MemberCache
+	Verifier           middleware.TokenVerifier
+	AuthController     *controllers.AuthController
+	CodeController     *controllers.CodeController
+	MemberController   *controllers.MemberController
+	WorkspaceOpsController *controllers.WorkspaceOpsController
+	JournalController  *controllers.JournalController
 	CashflowController          *controllers.CashflowController
 	FinancialReportController   *controllers.FinancialReportController
 	AuditController             *controllers.AuditController
@@ -124,10 +124,20 @@ func NewRouter(deps Dependencies) http.Handler {
 		return middleware.FirebaseAuth(deps.Verifier)(middleware.RequireRoles(models.RoleAdmin)(h))
 	}
 
+	// Sliding-window rate limiters for auth onboarding and heavy AI/mutation endpoints
+	authLimiter := middleware.NewOTPRateLimiter(30, 15*time.Minute)
+	aiLimiter := middleware.NewOTPRateLimiter(30, 5*time.Minute)
+	limitAuth := func(key string, h http.HandlerFunc) http.Handler {
+		return middleware.RateLimitMiddleware(authLimiter, "auth:"+key)(h)
+	}
+	limitAI := func(key string, h http.Handler) http.Handler {
+		return middleware.RateLimitMiddleware(aiLimiter, "ai:"+key)(h)
+	}
+
 	// Auth & Membership
 	if deps.AuthController != nil {
-		mux.HandleFunc("POST /api/v1/auth/check-availability", deps.AuthController.CheckAvailability)
-		mux.HandleFunc("POST /api/v1/auth/bootstrap", deps.AuthController.Bootstrap)
+		mux.Handle("POST /api/v1/auth/check-availability", limitAuth("check-availability", deps.AuthController.CheckAvailability))
+		mux.Handle("POST /api/v1/auth/bootstrap", limitAuth("bootstrap", deps.AuthController.Bootstrap))
 		mux.HandleFunc("POST /api/v1/auth/otp/request", deps.AuthController.RequestLoginOTP)
 		mux.HandleFunc("GET /api/v1/auth/otp/status", deps.AuthController.GetOTPStatus)
 		mux.HandleFunc("POST /api/v1/auth/otp/verify", deps.AuthController.VerifyLoginOTP)
@@ -141,7 +151,7 @@ func NewRouter(deps Dependencies) http.Handler {
 		mux.HandleFunc("POST /auth/forgot-password/request", deps.AuthController.RequestForgotPassword)
 		mux.HandleFunc("POST /auth/forgot-password/verify", deps.AuthController.VerifyForgotPasswordOTP)
 		mux.HandleFunc("POST /auth/forgot-password/confirm", deps.AuthController.ConfirmForgotPassword)
-		mux.HandleFunc("POST /api/v1/members/join", deps.AuthController.Join)
+		mux.Handle("POST /api/v1/members/join", limitAuth("members-join", deps.AuthController.Join))
 	} else {
 		mux.HandleFunc("POST /api/v1/auth/check-availability", notImplemented("auth/check-availability"))
 		mux.HandleFunc("POST /api/v1/auth/bootstrap", notImplemented("auth/bootstrap"))
@@ -258,18 +268,18 @@ func NewRouter(deps Dependencies) http.Handler {
 	}
 
 	if deps.AgentController != nil {
-		mux.Handle("POST /api/v1/agent/runs", withRoles(deps.AgentController.Start, models.RoleAdmin, models.RoleSupervisor))
-		mux.Handle("GET /api/v1/agent/runs", withRoles(deps.AgentController.List, models.RoleAdmin, models.RoleSupervisor))
-		mux.Handle("POST /api/v1/agent/runs/{id}/review", adminOnly(deps.AgentController.Review))
-	}
+  mux.Handle("POST /api/v1/agent/runs", limitAI("agent-runs", withRoles(deps.AgentController.Start, models.RoleAdmin, models.RoleSupervisor)))
+  mux.Handle("GET /api/v1/agent/runs", withRoles(deps.AgentController.List, models.RoleAdmin, models.RoleSupervisor))
+  mux.Handle("POST /api/v1/agent/runs/{id}/review", adminOnly(deps.AgentController.Review))
+ }
 	// AI Audits, Chat & 1Q Forecast
 	if deps.AuditController != nil {
-		mux.Handle("POST /api/v1/audits/run", withRoles(deps.AuditController.RunAudit, models.RoleAdmin, models.RoleSupervisor))
+		mux.Handle("POST /api/v1/audits/run", limitAI("audits-run", withRoles(deps.AuditController.RunAudit, models.RoleAdmin, models.RoleSupervisor)))
 		mux.Handle("GET /api/v1/audits/runs", withRoles(deps.AuditController.ListRuns, models.RoleAdmin, models.RoleSupervisor))
 		mux.Handle("GET /api/v1/audits/runs/{run_id}", withRoles(deps.AuditController.GetRunDetail, models.RoleAdmin, models.RoleSupervisor))
 		mux.Handle("GET /api/v1/audits/findings", withRoles(deps.AuditController.ListFindings, models.RoleAdmin, models.RoleSupervisor))
 		mux.Handle("PATCH /api/v1/audits/findings/{finding_id}", withRoles(deps.AuditController.UpdateFinding, models.RoleAdmin, models.RoleSupervisor))
-		mux.Handle("POST /api/v1/ai/chat", withRoles(deps.AuditController.Chat, models.RoleAdmin, models.RoleSupervisor))
+		mux.Handle("POST /api/v1/ai/chat", limitAI("ai-chat", withRoles(deps.AuditController.Chat, models.RoleAdmin, models.RoleSupervisor)))
 	} else {
 		mux.HandleFunc("POST /api/v1/audits/run", notImplemented("audits/run"))
 		mux.HandleFunc("GET /api/v1/audits/runs", notImplemented("audits/runs"))
@@ -281,6 +291,7 @@ func NewRouter(deps Dependencies) http.Handler {
 	if deps.AISettingsController != nil {
 		mux.Handle("GET /api/v1/ai/settings", withRoles(deps.AISettingsController.GetSettings, models.RoleAdmin, models.RoleSupervisor))
 		mux.Handle("PUT /api/v1/ai/settings", adminOnly(deps.AISettingsController.UpdateSettings))
+		mux.Handle("POST /api/v1/ai/settings/test", limitAI("ai-settings-test", adminOnly(deps.AISettingsController.TestSettings)))
 		mux.Handle("DELETE /api/v1/ai/settings/rules", adminOnly(deps.AISettingsController.ResetCustomRules))
 	} else {
 		mux.HandleFunc("GET /api/v1/ai/settings", notImplemented("ai/settings/get"))
@@ -288,7 +299,7 @@ func NewRouter(deps Dependencies) http.Handler {
 		mux.HandleFunc("DELETE /api/v1/ai/settings/rules", notImplemented("ai/settings/reset"))
 	}
 	if deps.ForecastController != nil {
-		mux.Handle("POST /api/v1/forecasts/1q", withRoles(deps.ForecastController.Create1Q, models.RoleAdmin, models.RoleSupervisor))
+		mux.Handle("POST /api/v1/forecasts/1q", limitAI("forecasts-1q", withRoles(deps.ForecastController.Create1Q, models.RoleAdmin, models.RoleSupervisor)))
 		mux.Handle("GET /api/v1/forecasts/{id}", withRoles(deps.ForecastController.GetByID, models.RoleAdmin, models.RoleSupervisor))
 	} else {
 		mux.HandleFunc("POST /api/v1/forecasts/1q", notImplemented("forecasts/1q"))
@@ -390,7 +401,7 @@ func NewRouter(deps Dependencies) http.Handler {
 		mux.Handle("PATCH /api/v1/periods/{id}/checklists", withRoles(deps.EnterpriseController.UpdateChecklist, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
 		mux.Handle("POST /api/v1/periods/{id}/roll-forward", adminOnly(deps.EnterpriseController.RollForwardPeriod))
 
-		mux.Handle("POST /api/v1/ai-traces/run", withRoles(deps.EnterpriseController.RunAITrace, models.RoleAdmin, models.RoleSupervisor))
+		mux.Handle("POST /api/v1/ai-traces/run", limitAI("ai-traces-run", withRoles(deps.EnterpriseController.RunAITrace, models.RoleAdmin, models.RoleSupervisor)))
 		mux.Handle("GET /api/v1/ai-traces/rules", withRoles(deps.EnterpriseController.GetAITraceRules, models.RoleAdmin, models.RoleSupervisor))
 		mux.Handle("PUT /api/v1/ai-traces/rules", withRoles(deps.EnterpriseController.UpdateAITraceRules, models.RoleAdmin, models.RoleSupervisor))
 		mux.Handle("GET /api/v1/ai-traces/{id}/findings", withRoles(deps.EnterpriseController.ListAIFindings, models.RoleAdmin, models.RoleSupervisor, models.RoleExecutive))
@@ -405,5 +416,13 @@ func NewRouter(deps Dependencies) http.Handler {
 	} else {
 		corsHandler = middleware.CORS
 	}
-	return middleware.Logger(corsHandler(mux))
+	return middleware.Logger(
+		middleware.SecurityHeaders(
+			corsHandler(
+				middleware.BodyLimit(2 << 20)(
+					middleware.Gzip(mux),
+				),
+			),
+		),
+	)
 }

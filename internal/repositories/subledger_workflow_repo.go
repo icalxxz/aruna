@@ -461,6 +461,7 @@ func (r *PostgresSubledgerWorkflowRepo) ListRevisions(ctx context.Context, compa
 		FROM subledger_revisions
 		WHERE company_id = $1 AND entity_type = $2 AND entity_id = $3
 		ORDER BY created_at DESC, version DESC
+		LIMIT 200
 	`, pgCompanyID(companyID), entityType, entityID)
 	if err != nil {
 		return nil, fmt.Errorf("list subledger_revisions: %w", err)

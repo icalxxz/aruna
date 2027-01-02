@@ -21,8 +21,11 @@ func TestGeminiClientGenerateAuditAndVerify(t *testing.T) {
 		if r.Method != http.MethodPost {
 			t.Errorf("expected POST, got %s", r.Method)
 		}
-		if r.URL.Query().Get("key") != "test-key" {
-			t.Errorf("missing or wrong API key query param")
+		if r.URL.Query().Get("key") != "" {
+			t.Errorf("API key must not be sent in URL query param")
+		}
+		if r.Header.Get("x-goog-api-key") != "test-key" {
+			t.Errorf("missing or wrong x-goog-api-key header")
 		}
 		var req geminiRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {

@@ -1361,8 +1361,8 @@ func (c *AuthController) ConfirmForgotPassword(w http.ResponseWriter, r *http.Re
 		}
 	}
 
-	// Non-sensitive audit log: NEVER record OTP, reset_token, or plaintext password.
-	log.Printf("audit: PASSWORD_RESET_COMPLETED uid=%s email=%s timestamp=%s", rec.FirebaseUID, email, now.Format(time.RFC3339))
+	// Non-sensitive audit log: NEVER record OTP, reset_token, plaintext password, or raw email.
+	log.Printf("audit: PASSWORD_RESET_COMPLETED uid=%s email=%s timestamp=%s", rec.FirebaseUID, services.MaskEmail(email), now.Format(time.RFC3339))
 	if c.auditLog != nil && companyID != "" {
 		_ = c.auditLog.Record(r.Context(), repositories.AuditLogEntry{
 			CompanyID:  companyID,

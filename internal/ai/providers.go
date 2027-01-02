@@ -12,28 +12,131 @@ import (
 	"time"
 )
 
+var providerDefaultEndpoints = map[string]string{
+	"gemini":            defaultGeminiBaseURL,
+	"openai":            "https://api.openai.com/v1",
+	"groq":              "https://api.groq.com/openai/v1",
+	"openrouter":        "https://openrouter.ai/api/v1",
+	"anthropic":         "https://api.anthropic.com/v1",
+	"openai_compatible": "",
+}
+
+var providerDefaultModels = map[string]string{
+	"gemini":            "gemini-2.5-flash",
+	"openai":            "gpt-4o-mini",
+	"groq":              "llama-3.3-70b-versatile",
+	"openrouter":        "openai/gpt-4o-mini",
+	"anthropic":         "claude-3-5-sonnet-latest",
+	"openai_compatible": "gpt-4o-mini",
+}
+
+// SupportedProviders lists canonical provider IDs supported for BYOK and server config.
+func SupportedProviders() []string {
+	return []string{"gemini", "openai", "groq", "openrouter", "anthropic", "openai_compatible"}
+}
+
+// NormalizeProvider canonicalizes a provider name (empty defaults to "gemini").
+func NormalizeProvider(p string) string {
+	norm := strings.ToLower(strings.TrimSpace(p))
+	if norm == "" {
+		return "gemini"
+	}
+	return norm
+}
+
+// IsSupportedProvider reports whether p is a known provider ID.
+func IsSupportedProvider(p string) bool {
+	_, ok := providerDefaultEndpoints[NormalizeProvider(p)]
+	return ok
+}
+
+// DefaultEndpointForProvider returns the default API base URL for a provider.
+func DefaultEndpointForProvider(p string) string {
+	return providerDefaultEndpoints[NormalizeProvider(p)]
+}
+
+// DefaultModelForProvider returns the fallback model name for a provider.
+func DefaultModelForProvider(p string) string {
+	if m := providerDefaultModels[NormalizeProvider(p)]; m != "" {
+		return m
+	}
+	return "gemini-2.5-flash"
+}
+
+// NewBYOKClient constructs a unified AI client for any supported provider with strict
+// SSRF validation on custom base URLs and a redirect-disabled safe HTTP client.
+func NewBYOKClient(provider, apiKey, model, baseURL string, timeout time.Duration, retries int, allowLocal bool) (*GeminiClient, error) {
+	prov := NormalizeProvider(provider)
+	if !IsSupportedProvider(prov) {
+		return nil, fmt.Errorf("provider AI tidak didukung: %q", provider)
+	}
+	cleanKey := strings.TrimSpace(apiKey)
+	if cleanKey == "" {
+		return nil, fmt.Errorf("API key wajib diisi untuk provider %s", prov)
+	}
+	validatedURL, err := ValidateCustomBaseURL(baseURL, allowLocal)
+	if err != nil {
+		return nil, err
+	}
+	endpoint := validatedURL
+	if endpoint == "" {
+		endpoint = DefaultEndpointForProvider(prov)
+	}
+	if endpoint == "" {
+		return nil, fmt.Errorf("base URL wajib diisi untuk provider %s", prov)
+	}
+	cleanModel := strings.TrimSpace(model)
+	if cleanModel == "" {
+		cleanModel = DefaultModelForProvider(prov)
+	}
+	if timeout <= 0 {
+		timeout = 45 * time.Second
+	}
+	c := NewGeminiClient(cleanKey, cleanModel, timeout, retries)
+	c.Provider = prov
+	c.BaseURL = endpoint
+	c.HTTPClient = NewSafeHTTPClient(timeout, allowLocal)
+	return c, nil
+}
+
+// TestConnection performs a minimal prompt round-trip to verify provider credentials,
+// model name, and base URL reachability without leaking API keys in error messages.
+func (c *GeminiClient) TestConnection(ctx context.Context) error {
+	if c == nil || strings.TrimSpace(c.APIKey) == "" {
+		return fmt.Errorf("API key belum dikonfigurasi")
+	}
+	testCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	_, err := c.GenerateChat(testCtx, "Balas singkat dengan satu kata: OK", "Test koneksi")
+	if err != nil {
+		return fmt.Errorf("uji koneksi %s gagal: %s", NormalizeProvider(c.Provider), strings.ReplaceAll(err.Error(), c.APIKey, "[REDACTED]"))
+	}
+	return nil
+}
+
 // NewConfiguredClient keeps the existing client contract for audit, chat and agent calls.
 func NewConfiguredClient(geminiKey, geminiModel string, timeout time.Duration, retries int) (*GeminiClient, error) {
-	provider := strings.ToLower(strings.TrimSpace(os.Getenv("AI_PROVIDER")))
-	if provider == "" || provider == "gemini" {
-		return NewGeminiClient(geminiKey, geminiModel, timeout, retries), nil
+	provider := NormalizeProvider(os.Getenv("AI_PROVIDER"))
+	if provider == "gemini" {
+		c := NewGeminiClient(geminiKey, geminiModel, timeout, retries)
+		c.Provider = "gemini"
+		return c, nil
 	}
-	endpoints := map[string]string{
-		"openai":     "https://api.openai.com/v1",
-		"groq":       "https://api.groq.com/openai/v1",
-		"openrouter": "https://openrouter.ai/api/v1",
-		"anthropic":  "https://api.anthropic.com/v1",
-	}
-	endpoint, ok := endpoints[provider]
-	if !ok {
+	if !IsSupportedProvider(provider) {
 		return nil, fmt.Errorf("unsupported AI_PROVIDER %q", provider)
 	}
 	key, model := strings.TrimSpace(os.Getenv("AI_API_KEY")), strings.TrimSpace(os.Getenv("AI_PROVIDER_MODEL"))
 	if key == "" || model == "" {
 		return nil, fmt.Errorf("AI_API_KEY and AI_PROVIDER_MODEL are required for %s", provider)
 	}
+	baseURL := strings.TrimSpace(os.Getenv("AI_BASE_URL"))
+	allowLocal := strings.EqualFold(strings.TrimSpace(os.Getenv("AI_ALLOW_LOCAL_URLS")), "true")
+	if baseURL != "" {
+		return NewBYOKClient(provider, key, model, baseURL, timeout, retries, allowLocal)
+	}
 	c := NewGeminiClient(key, model, timeout, retries)
-	c.Provider, c.BaseURL = provider, endpoint
+	c.Provider = provider
+	c.BaseURL = DefaultEndpointForProvider(provider)
 	return c, nil
 }
 

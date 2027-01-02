@@ -1,6 +1,6 @@
-# TASK: Enterprise Expansion of aruna.org Backend (Docs -> DB -> Go Implementation -> Verified Run)
+# TASK: Enterprise Expansion of Aruna Backend (Docs -> DB -> Go Implementation -> Verified Run)
 
-You are working inside the `aruna.org` backend repository (`D:\GDGoC_BE`), built with **Go**, **Supabase PostgreSQL** (RLS, double-entry triggers, sub-ledger, fiscal period locks), **Firebase Auth & Firestore** (`company_members`, hierarchical RBAC, rotating company codes), **Resend** (`arunaid.web.id`), and **Gemini API**.
+You are working inside the `Aruna` backend repository (`D:\GDGoC_BE`), built with **Go**, **Supabase PostgreSQL** (RLS, double-entry triggers, sub-ledger, fiscal period locks), **Firebase Auth & Firestore** (`company_members`, hierarchical RBAC, rotating company codes), **Resend** (`arunaid.web.id`), and **Gemini API**.
 
 ## Objective
 Expand the backend architecture, documentation, database schema, RBAC, and APIs from a basic financial backend into a **scalable, quarterly SaaS financial & auditing system** serving **UMKM (`lean`) -> Growth (`growth`) -> Enterprise (`enterprise`)**, aligned with accrual accounting principles (`Assets = Liabilities + Equity`, Income Statement, Balance Sheet, Cash Flow, Ratios, DuPont, QoQ/YoY).
@@ -57,7 +57,7 @@ Model **12 active divisions** inside each tenant using hierarchical RBAC in Fire
 
 **External / Special Actors:**
 - `executive` (Executive / Board): Read-only consumer of **approved & locked** final snapshots and strategic sign-off; NOT a daily maker/operator.
-- **Platform Support / IT Call Center**: Handled externally by `aruna.org` support (NOT a tenant IT role).
+- **Platform Support / IT Call Center**: Handled externally by `Aruna` support (NOT a tenant IT role).
 
 **Mandatory RBAC Guardrails & Workflows:**
 1. **SoD & Permission Ceiling**: Block self-approval (same user cannot be both maker and dual approver on the same journal or AI finding). Division admins cannot propose cross-division access or sensitive permissions like `periods:lock` or altering `internal_audit`.
@@ -71,7 +71,7 @@ Model **12 active divisions** inside each tenant using hierarchical RBAC in Fire
    - Manual/scheduled company code rotation
    - Active `ai_traces` / `ai_findings` invalidated to `STALE`
    - **Gemini API key quota/error alerts routed by `operating_mode`**:
-     - `lean` (platform-managed key): notify **aruna.org platform developers** (`PLATFORM_DEV_ALERT_EMAIL`)
+     - `lean` (platform-managed key): notify **Aruna platform developers** (`PLATFORM_DEV_ALERT_EMAIL`)
      - `growth` & `enterprise` (tenant BYOK key): notify the **tenant `owner`/main `admin`** (never the platform dev team)
 5. **Audit Trail**: Append-only `audit_logs` records for every `operating_mode` switch and role/division change (`actor_uid`, `target_uid`, `division`, `old_value`, `new_value`, `reason`, `timestamp`).
 

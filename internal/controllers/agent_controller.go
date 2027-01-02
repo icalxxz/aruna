@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"backend/internal/ai"
 	"backend/internal/middleware"
 	"backend/internal/models"
 	"backend/internal/repositories"
@@ -16,9 +17,11 @@ type AgentTaskStore interface {
 	SaveTask(context.Context, models.TaskItem) error
 }
 type AgentController struct {
-	Agent *services.AuditAgent
-	Runs  *repositories.AgentRunRepo
-	Tasks AgentTaskStore
+	Agent      *services.AuditAgent
+	Runs       *repositories.AgentRunRepo
+	Tasks      AgentTaskStore
+	AIResolver CompanyAIResolver
+	BaseClient *ai.GeminiClient
 }
 
 func (c *AgentController) Start(w http.ResponseWriter, r *http.Request) {
@@ -35,7 +38,15 @@ func (c *AgentController) Start(w http.ResponseWriter, r *http.Request) {
 		models.WriteJSON(w, 400, models.APIResponse{Error: "invalid request"})
 		return
 	}
-	run, e := c.Agent.Run(r.Context(), ac.CompanyID, strings.TrimSpace(req.PeriodID), req.Goal)
+	agent := c.Agent
+	if c.AIResolver != nil && agent != nil {
+		if resolvedClient, _ := c.AIResolver(r.Context(), ac.CompanyID, c.BaseClient, nil); resolvedClient != nil {
+			cloned := *agent
+			cloned.Planner = resolvedClient
+			agent = &cloned
+		}
+	}
+	run, e := agent.Run(r.Context(), ac.CompanyID, strings.TrimSpace(req.PeriodID), req.Goal)
 	if e != nil {
 		models.WriteJSON(w, 422, models.APIResponse{Error: e.Error()})
 		return

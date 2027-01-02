@@ -1,9 +1,10 @@
-# Checklist & Panduan Testing Backend — **aruna.org**
+# Checklist & Panduan Testing Backend — **Aruna**
 
 **Terakhir diperbarui:** 20 Desember 2026  
 **Basis:** `cmd/api/main.go`, `internal/routes/routes.go`, `PRD.md` v1.1, `TRD.md` v1.1
 
 > **Catatan Format Uang (`utils.Money`):**
+>
 > - Pada **jurnal & sub-ledger** (`debit`, `credit`, `subtotal`, `tax_amount`, `total_amount`, `unit_price`, `line_total`, `amount`, `allocated_amount`, `matched_amount`, `acquisition_cost`, `salvage_value`), JSON memakai **integer minor unit** (contoh: `100000` = `1000.00`).
 > - Pada **`POST /api/v1/forecasts/1q`** (`opening_cash`, `scheduled_ar`, `scheduled_ap`, `fixed_opex`), JSON memakai **string desimal** (contoh: `"100000.00"`).
 
@@ -18,9 +19,11 @@ Jalankan dari root repository (`D:\GDGoC_BE`):
   go build ./...
   ```
 - [ ] **Unit test & router RBAC/scope test (tanpa kredensial eksternal)**
+
   ```powershell
   go test -v ./internal/...
   ```
+
   Cakupan paket yang harus `PASS`:
   - `internal/ai`: `TestGeminiClientGenerateAuditAndVerify`, `TestGeminiClientRetriesOnTransientError`, `TestLoadRules`, `TestVerifyAuditOutput`
   - `internal/controllers`: `TestForecastControllerCreate1Q`, `TestAuditControllerUpdateFinding`, `TestAuthBootstrapAndJoin`, `TestMemberApproveAndRevokeInvalidatesCache`, `TestCodeControllerRotateManual`, `TestSubledgerMasterControllerPartyPreserveIsActiveAndFXValidation`, `TestSubledgerDocControllerScopeAndLifecycle`, `TestSubledgerTreasuryControllerAutoDraftJournal`, `TestSubledgerAssetControllerStraightLineDepreciation`
@@ -34,9 +37,9 @@ Jalankan dari root repository (`D:\GDGoC_BE`):
   go test -tags=integration -v ./internal/repositories/...
   ```
   Cakupan yang harus `PASS`:
-  - `TestLedgerTriggersAndImmutability` (periode `locked`, keseimbangan debit/kredit, wajib *dual-approval*, *immutability* jurnal & baris `posted`, transisi `posted -> reversed`)
+  - `TestLedgerTriggersAndImmutability` (periode `locked`, keseimbangan debit/kredit, wajib _dual-approval_, _immutability_ jurnal & baris `posted`, transisi `posted -> reversed`)
   - `TestRLSTenantIsolation` (RLS aktif di 10 tabel inti & isolasi `app.current_company_id` pada role `authenticated`)
-  - `TestSubledgerRLSAndEndToEndOps` (RLS aktif di 14 tabel sub-ledger + alur CRUD master data, dokumen + lines, alokasi & guard *over-allocation*, rekonsiliasi & guard duplikasi, aset tetap + penyusutan, dan lampiran)
+  - `TestSubledgerRLSAndEndToEndOps` (RLS aktif di 14 tabel sub-ledger + alur CRUD master data, dokumen + lines, alokasi & guard _over-allocation_, rekonsiliasi & guard duplikasi, aset tetap + penyusutan, dan lampiran)
 
 ---
 
@@ -97,7 +100,7 @@ Invoke-RestMethod "$BASE/api/v1/ai/status"
   - Body: `{"company_name":"PT Aruna","recipients":["staff@example.com"]}`
   - Ekspektasi: `200 OK`, email terkirim via Resend dengan `Idempotency-Key`, tercatat di `code_rotation_logs` & `audit_logs` (`code.rotate_manual`).
 - [ ] **`DELETE /api/v1/members/{uid}`** (`admin`)
-  - Ekspektasi: `200 OK`, status `revoked`, `MemberCache` langsung di-*invalidate*, akses berikutnya dengan token user tersebut langsung `403 Forbidden` (tanpa menunggu TTL cache/rotasi kode), tercatat di `audit_logs` (`member.revoke`).
+  - Ekspektasi: `200 OK`, status `revoked`, `MemberCache` langsung di-_invalidate_, akses berikutnya dengan token user tersebut langsung `403 Forbidden` (tanpa menunggu TTL cache/rotasi kode), tercatat di `audit_logs` (`member.revoke`).
 
 ---
 
@@ -115,8 +118,18 @@ Invoke-RestMethod "$BASE/api/v1/ai/status"
       "entry_date": "2026-12-20T00:00:00Z",
       "description": "Penjualan tunai",
       "lines": [
-        {"account_id": "<CASH_ACCOUNT_ID>", "debit": 100000, "credit": 0, "description": "Kas masuk"},
-        {"account_id": "<REV_ACCOUNT_ID>", "debit": 0, "credit": 100000, "description": "Pendapatan"}
+        {
+          "account_id": "<CASH_ACCOUNT_ID>",
+          "debit": 100000,
+          "credit": 0,
+          "description": "Kas masuk"
+        },
+        {
+          "account_id": "<REV_ACCOUNT_ID>",
+          "debit": 0,
+          "credit": 100000,
+          "description": "Pendapatan"
+        }
       ]
     }
     ```
@@ -173,7 +186,13 @@ Invoke-RestMethod "$BASE/api/v1/ai/status"
     "currency": "IDR",
     "tax_amount": 11000,
     "lines": [
-      {"account_id": "<REV_ACCOUNT_ID>", "description": "Jasa konsultasi", "quantity": "1", "unit_price": 100000, "line_total": 100000}
+      {
+        "account_id": "<REV_ACCOUNT_ID>",
+        "description": "Jasa konsultasi",
+        "quantity": "1",
+        "unit_price": 100000,
+        "line_total": 100000
+      }
     ]
   }
   ```
@@ -198,7 +217,7 @@ Invoke-RestMethod "$BASE/api/v1/ai/status"
 
 - [ ] **Scope guard:** Staff tanpa scope `treasury` akses `/api/v1/payments`, `/bank-accounts`, `/bank-transactions`, `/reconciliations` → `403 Forbidden`.
 - [ ] **Supervisor guard:** `supervisor` bisa `GET` (`200 OK`), ditolak `POST` (`403 Forbidden`).
-- [ ] **`POST /api/v1/payments`** (dengan auto *draft* journal)
+- [ ] **`POST /api/v1/payments`** (dengan auto _draft_ journal)
   ```json
   {
     "party_id": "<PARTY_ID>",
@@ -217,7 +236,7 @@ Invoke-RestMethod "$BASE/api/v1/ai/status"
   ```
   Ekspektasi: `201 Created`, `journal_id` terisi & menunjuk ke jurnal `draft` bernomor `PAY-PAY-001` yang seimbang, tercatat di `audit_logs` (`payment.create`).
 - [ ] **`POST /api/v1/payments/{id}/allocations`**
-  - Alokasi melebihi sisa payment atau sisa dokumen → `400 Bad Request` (anti-*over-allocation*).
+  - Alokasi melebihi sisa payment atau sisa dokumen → `400 Bad Request` (anti-_over-allocation_).
   - Alokasi parsial → dokumen berubah menjadi `partially_paid`.
   - Alokasi penuh → dokumen berubah menjadi `paid`.
 - [ ] **`POST /api/v1/bank-accounts`** (`admin` / staff `treasury`)
@@ -241,7 +260,7 @@ Invoke-RestMethod "$BASE/api/v1/ai/status"
   - Body: `{"asset_account_id":"<ASSET_ACCT_ID>","expense_account_id":"<EXP_ACCT_ID>","accum_depr_account_id":"<ACCUM_ACCT_ID>","asset_code":"FA-001","name":"Laptop Engineering","acquisition_date":"2026-01-01","acquisition_cost":24000000,"salvage_value":0,"useful_life_months":24}`
   - Ekspektasi: `201 Created`, `method: "straight_line"`, `status: "active"`.
   - Validasi negatif: `acquisition_date` kosong atau `salvage_value > acquisition_cost` → `400 Bad Request`.
-- [ ] **`POST /api/v1/fixed-assets/{id}/depreciations`** (otomatis *straight-line* bila `amount` tidak dikirim / `0`)
+- [ ] **`POST /api/v1/fixed-assets/{id}/depreciations`** (otomatis _straight-line_ bila `amount` tidak dikirim / `0`)
   - Body: `{"period_id":"<OPEN_PERIOD_ID>","depreciation_date":"2026-12-31"}`
   - Ekspektasi: `201 Created`, `amount` otomatis `1000000` (`(24000000 - 0) / 24`), tercatat di `audit_logs` (`depreciation.record`).
 - [ ] **`GET /api/v1/fixed-assets/{id}/depreciations`** → `200 OK`.
@@ -266,7 +285,7 @@ Invoke-RestMethod "$BASE/api/v1/ai/status"
   - Status tidak valid (`"bogus"`) → `400 Bad Request`.
 - [ ] **`POST /api/v1/ai/chat`**
   - Body: `{"run_id":"<RUN_ID>","question":"Ringkas temuan utama"}` (atau pakai `period_id`)
-  - Ekspektasi: `200 OK`, jawaban *read-only* menyertakan `rules_version`.
+  - Ekspektasi: `200 OK`, jawaban _read-only_ menyertakan `rules_version`.
   - `question` kosong → `400 Bad Request`.
 - [ ] **`POST /api/v1/forecasts/1q`**
   - Body: `{"period_id":"<PERIOD_ID>","horizon_days":90,"opening_cash":"100000.00","scheduled_ar":"50000.00","scheduled_ap":"30000.00","fixed_opex":"20000.00"}`

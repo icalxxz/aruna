@@ -15,16 +15,18 @@ type cachedMember struct {
 // MemberCache stores resolved AuthContext entries in memory for MEMBER_CACHE_TTL_SECONDS
 // and supports explicit Invalidate calls when an admin revokes/deletes a member.
 type MemberCache struct {
-	mu      sync.RWMutex
-	ttl     time.Duration
-	entries map[string]cachedMember
+	mu          sync.RWMutex
+	ttl         time.Duration
+	entries     map[string]cachedMember
+	lastCleanup time.Time
 }
 
 // NewMemberCache creates a new MemberCache with the given TTL.
 func NewMemberCache(ttl time.Duration) *MemberCache {
 	return &MemberCache{
-		ttl:     ttl,
-		entries: make(map[string]cachedMember),
+		ttl:         ttl,
+		entries:     make(map[string]cachedMember),
+		lastCleanup: time.Now(),
 	}
 }
 
@@ -55,10 +57,19 @@ func (c *MemberCache) Set(firebaseUID string, ac *models.AuthContext) {
 	if ac.Scopes != nil {
 		copied.Scopes = append([]models.Scope(nil), ac.Scopes...)
 	}
+	now := time.Now()
 	c.mu.Lock()
+	if now.Sub(c.lastCleanup) > c.ttl {
+		for k, v := range c.entries {
+			if now.After(v.expiresAt) {
+				delete(c.entries, k)
+			}
+		}
+		c.lastCleanup = now
+	}
 	c.entries[firebaseUID] = cachedMember{
 		auth:      &copied,
-		expiresAt: time.Now().Add(c.ttl),
+		expiresAt: now.Add(c.ttl),
 	}
 	c.mu.Unlock()
 }

@@ -80,7 +80,7 @@ func (c *JournalController) List(w http.ResponseWriter, r *http.Request) {
 	}
 	entries, err := c.svc.List(r.Context(), ac.CompanyID)
 	if err != nil {
-		models.WriteJSON(w, http.StatusInternalServerError, models.APIResponse{Success: false, Error: err.Error()})
+		writeMappedError(w, err, http.StatusInternalServerError)
 		return
 	}
 	models.WriteJSON(w, http.StatusOK, models.APIResponse{Success: true, Data: entries})

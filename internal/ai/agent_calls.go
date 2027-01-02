@@ -75,7 +75,7 @@ func (c *GeminiClient) NextAgentCall(ctx context.Context, prompt string, allowed
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return result, fmt.Errorf("AI request gagal: %w", err)
+		return result, fmt.Errorf("AI request gagal: %s", strings.ReplaceAll(err.Error(), c.APIKey, "[REDACTED]"))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

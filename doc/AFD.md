@@ -1,14 +1,14 @@
-# Architecture & Feature Document (AFD) — **aruna.org**
+# Architecture & Feature Document (AFD) — **Aruna**
 
 **Versi:** 2.0 (Enterprise Expansion: Mermaid Architecture Flows synced with PRD/BSD/TRD v2.0 & `A.1.0.0.0.md`)  
 **Tanggal:** 25 Desember 2026  
 **Pemilik Proyek:** Faishal Candra Adilah (`icalxxz`)  
-**Domain Target:** `aruna.org`  
+**Domain Target:** `Aruna`  
 
 ---
 
 ## 1. Gambaran Arsitektur (Hybrid Split & Mode-Aware Grounded AI)
-**aruna.org** memisahkan identitas/RBAC hierarkis dari buku besar keuangan serta membungkus **Gemini AI Financial Tracer** dengan kalkulasi deterministik PostgreSQL/Go, `state_hash`, dan verifikasi manusia (*human-in-the-loop*).
+**Aruna** memisahkan identitas/RBAC hierarkis dari buku besar keuangan serta membungkus **Gemini AI Financial Tracer** dengan kalkulasi deterministik PostgreSQL/Go, `state_hash`, dan verifikasi manusia (*human-in-the-loop*).
 
 * **Firebase Auth + Firestore:** `users`, `companies`, `company_members` (`group`, `division`, `role_scope`, `role_id`, `permissions`, `member_version`), `role_change_requests`, `role_presets`, `code_rotation_logs`.
 * **Supabase PostgreSQL:** Double-entry ledger, sub-ledger AR/AP/Inventory/Treasury/Assets, `period_close_checklists`, `ai_trace_rules`, `ai_traces`, `ai_findings`, `executive_snapshots`, `audit_logs` (dengan RLS per `company_id`).

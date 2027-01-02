@@ -3,6 +3,7 @@ package repositories
 import (
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 
@@ -48,27 +49,32 @@ func MapPGError(err error, defaultStatus int) (int, string) {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
 		fieldHint := inferFieldFromPGError(pgErr)
+		log.Printf("db_error: code=%s constraint=%s field=%s msg=%q", pgErr.Code, pgErr.ConstraintName, fieldHint, pgErr.Message)
 		switch pgErr.Code {
 		case "22P02":
 			if fieldHint != "" {
-				return http.StatusBadRequest, fmt.Sprintf("Format UUID atau tipe data tidak valid pada field %s (SQLSTATE 22P02)", fieldHint)
+				return http.StatusBadRequest, fmt.Sprintf("Format UUID atau tipe data tidak valid pada field %s", fieldHint)
 			}
-			return http.StatusBadRequest, fmt.Sprintf("Format UUID atau tipe data tidak valid (SQLSTATE 22P02): %s", pgErr.Message)
+			return http.StatusBadRequest, "Format UUID atau tipe data tidak valid"
 		case "23503":
 			if fieldHint != "" {
-				return http.StatusBadRequest, fmt.Sprintf("Referensi %s tidak ditemukan atau bukan milik company aktif (SQLSTATE 23503)", fieldHint)
+				return http.StatusBadRequest, fmt.Sprintf("Referensi %s tidak ditemukan atau bukan milik company aktif", fieldHint)
 			}
-			return http.StatusBadRequest, fmt.Sprintf("Referensi relasi tidak ditemukan (SQLSTATE 23503): %s", pgErr.Detail)
+			return http.StatusBadRequest, "Referensi relasi tidak ditemukan atau tidak valid"
 		case "23505":
 			if fieldHint != "" {
-				return http.StatusConflict, fmt.Sprintf("Data duplikat pada %s sudah terdaftar (SQLSTATE 23505)", fieldHint)
+				return http.StatusConflict, fmt.Sprintf("Data duplikat pada %s sudah terdaftar", fieldHint)
 			}
-			return http.StatusConflict, fmt.Sprintf("Data duplikat sudah terdaftar (SQLSTATE 23505): %s", pgErr.Detail)
+			return http.StatusConflict, "Data duplikat sudah terdaftar"
 		}
 	}
 
 	if defaultStatus == 0 {
 		defaultStatus = http.StatusBadRequest
+	}
+	if defaultStatus >= http.StatusInternalServerError {
+		log.Printf("internal_error: %v", err)
+		return defaultStatus, "terjadi kesalahan internal pada server"
 	}
 	return defaultStatus, err.Error()
 }

@@ -3,6 +3,7 @@ package controllers
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -30,6 +31,7 @@ type AuditController struct {
 	gemini      *ai.GeminiClient
 	rules       *ai.RuleBundle
 	aiSettings  AISettingsStore
+	aiResolver  CompanyAIResolver
 	reportStore FinancialReportStore
 	auditLog    AuditLogger
 }
@@ -59,6 +61,11 @@ func (c *AuditController) SetAuditLogger(logger AuditLogger) {
 // SetAISettingsStore attaches an optional per-company AI settings store.
 func (c *AuditController) SetAISettingsStore(store AISettingsStore) {
 	c.aiSettings = store
+}
+
+// SetAIResolver attaches the unified BYOK multi-provider + custom rules resolver.
+func (c *AuditController) SetAIResolver(resolver CompanyAIResolver) {
+	c.aiResolver = resolver
 }
 
 // SetFinancialReportStore attaches an optional financial report store for richer chat context.
@@ -158,6 +165,9 @@ func formatReportForAI(report *models.FinancialReport) map[string]any {
 }
 
 func (c *AuditController) resolveCompanyAI(ctx context.Context, companyID string) (*ai.GeminiClient, *ai.RuleBundle) {
+	if c.aiResolver != nil {
+		return c.aiResolver(ctx, companyID, c.gemini, c.rules)
+	}
 	client := c.gemini
 	rules := c.rules
 	if c.aiSettings == nil || companyID == "" {
@@ -227,14 +237,16 @@ func (c *AuditController) RunAudit(w http.ResponseWriter, r *http.Request) {
 
 	snapshot, err := c.cashflowSvc.GetQuarterly(r.Context(), ac.CompanyID, req.PeriodID)
 	if err != nil {
-		models.WriteJSON(w, http.StatusInternalServerError, models.APIResponse{Success: false, Error: err.Error()})
+		log.Printf("audit: cashflow snapshot failed company=%s period=%s: %v", ac.CompanyID, req.PeriodID, err)
+		models.WriteJSON(w, http.StatusInternalServerError, models.APIResponse{Success: false, Error: "gagal memuat snapshot arus kas"})
 		return
 	}
 
 	customGemini, customRules := c.resolveCompanyAI(r.Context(), ac.CompanyID)
 	run, findings, err := c.auditSvc.RunAuditWithConfig(r.Context(), *snapshot, ac.UserCode, customRules, customGemini)
 	if err != nil {
-		models.WriteJSON(w, http.StatusBadGateway, models.APIResponse{Success: false, Error: err.Error()})
+		log.Printf("audit: run failed company=%s period=%s: %v", ac.CompanyID, req.PeriodID, err)
+		models.WriteJSON(w, http.StatusBadGateway, models.APIResponse{Success: false, Error: "gagal menjalankan audit AI"})
 		return
 	}
 	if c.auditLog != nil {
@@ -276,7 +288,8 @@ func (c *AuditController) ListRuns(w http.ResponseWriter, r *http.Request) {
 	periodID := strings.TrimSpace(r.URL.Query().Get("period_id"))
 	runs, err := c.store.ListAuditRuns(r.Context(), ac.CompanyID, periodID)
 	if err != nil {
-		models.WriteJSON(w, http.StatusInternalServerError, models.APIResponse{Success: false, Error: err.Error()})
+		log.Printf("audit: list runs failed company=%s: %v", ac.CompanyID, err)
+		models.WriteJSON(w, http.StatusInternalServerError, models.APIResponse{Success: false, Error: "gagal memuat riwayat audit"})
 		return
 	}
 	models.WriteJSON(w, http.StatusOK, models.APIResponse{Success: true, Data: runs})
@@ -296,7 +309,8 @@ func (c *AuditController) GetRunDetail(w http.ResponseWriter, r *http.Request) {
 	runID := strings.TrimSpace(r.PathValue("run_id"))
 	run, findings, err := c.store.GetAuditRunByID(r.Context(), ac.CompanyID, runID)
 	if err != nil {
-		models.WriteJSON(w, http.StatusNotFound, models.APIResponse{Success: false, Error: err.Error()})
+		log.Printf("audit: get run failed company=%s run=%s: %v", ac.CompanyID, runID, err)
+		models.WriteJSON(w, http.StatusNotFound, models.APIResponse{Success: false, Error: "riwayat audit tidak ditemukan"})
 		return
 	}
 	models.WriteJSON(w, http.StatusOK, models.APIResponse{
@@ -329,7 +343,8 @@ func (c *AuditController) ListFindings(w http.ResponseWriter, r *http.Request) {
 		strings.TrimSpace(q.Get("status")),
 	)
 	if err != nil {
-		models.WriteJSON(w, http.StatusInternalServerError, models.APIResponse{Success: false, Error: err.Error()})
+		log.Printf("audit: list findings failed company=%s: %v", ac.CompanyID, err)
+		models.WriteJSON(w, http.StatusInternalServerError, models.APIResponse{Success: false, Error: "gagal memuat temuan audit"})
 		return
 	}
 	models.WriteJSON(w, http.StatusOK, models.APIResponse{Success: true, Data: findings})
@@ -361,7 +376,8 @@ func (c *AuditController) UpdateFinding(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if err := c.store.UpdateFindingStatus(r.Context(), ac.CompanyID, findingID, req.Status, strings.TrimSpace(req.ReviewerNote), ac.UserCode); err != nil {
-		models.WriteJSON(w, http.StatusNotFound, models.APIResponse{Success: false, Error: err.Error()})
+		log.Printf("audit: update finding failed company=%s finding=%s: %v", ac.CompanyID, findingID, err)
+		models.WriteJSON(w, http.StatusNotFound, models.APIResponse{Success: false, Error: "temuan audit tidak ditemukan"})
 		return
 	}
 	if c.auditLog != nil {
@@ -509,7 +525,8 @@ func (c *AuditController) Chat(w http.ResponseWriter, r *http.Request) {
 	chatRules := buildChatSystemRules(effectiveRules.SystemRules)
 	answer, err := effectiveGemini.GenerateChat(r.Context(), chatRules, prompt)
 	if err != nil {
-		models.WriteJSON(w, http.StatusBadGateway, models.APIResponse{Success: false, Error: err.Error()})
+		log.Printf("ai_chat: provider failed company=%s: %v", ac.CompanyID, err)
+		models.WriteJSON(w, http.StatusBadGateway, models.APIResponse{Success: false, Error: "layanan AI chat sedang tidak tersedia"})
 		return
 	}
 

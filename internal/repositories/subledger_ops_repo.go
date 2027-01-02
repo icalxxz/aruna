@@ -41,7 +41,7 @@ func (r *PostgresSubledgerOpsRepo) ListDocuments(ctx context.Context, companyID,
 		args = append(args, status)
 		query += fmt.Sprintf(` AND status = $%d`, len(args))
 	}
-	query += ` ORDER BY issue_date DESC, created_at DESC`
+	query += ` ORDER BY issue_date DESC, created_at DESC LIMIT 500`
 
 	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
@@ -295,7 +295,7 @@ func (r *PostgresSubledgerOpsRepo) ListAttachments(ctx context.Context, companyI
 		args = append(args, entityID)
 		query += fmt.Sprintf(` AND entity_id = $%d`, len(args))
 	}
-	query += ` ORDER BY created_at DESC`
+	query += ` ORDER BY created_at DESC LIMIT 500`
 
 	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
@@ -344,7 +344,7 @@ func (r *PostgresSubledgerOpsRepo) ListPayments(ctx context.Context, companyID, 
 		args = append(args, direction)
 		query += fmt.Sprintf(` AND direction = $%d`, len(args))
 	}
-	query += ` ORDER BY payment_date DESC, created_at DESC`
+	query += ` ORDER BY payment_date DESC, created_at DESC LIMIT 500`
 
 	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
@@ -545,7 +545,7 @@ func (r *PostgresSubledgerOpsRepo) CreatePaymentAllocation(ctx context.Context, 
 func (r *PostgresSubledgerOpsRepo) ListBankAccounts(ctx context.Context, companyID string) ([]models.BankAccount, error) {
 	rows, err := r.pool.Query(ctx, `
 		SELECT id, company_id, account_id, bank_name, account_number, account_holder, currency, is_active, created_at
-		FROM bank_accounts WHERE company_id = $1 ORDER BY bank_name, account_number
+		FROM bank_accounts WHERE company_id = $1 ORDER BY bank_name, account_number LIMIT 500
 	`, pgCompanyID(companyID))
 	if err != nil {
 		return nil, fmt.Errorf("list bank_accounts: %w", err)
@@ -591,7 +591,7 @@ func (r *PostgresSubledgerOpsRepo) ListBankTransactions(ctx context.Context, com
 		args = append(args, status)
 		query += fmt.Sprintf(` AND status = $%d`, len(args))
 	}
-	query += ` ORDER BY tx_date DESC, imported_at DESC`
+	query += ` ORDER BY tx_date DESC, imported_at DESC LIMIT 500`
 
 	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
@@ -670,7 +670,7 @@ func (r *PostgresSubledgerOpsRepo) ListFixedAssets(ctx context.Context, companyI
 			useful_life_months, method, status,
 			COALESCE(workflow_status,'draft'), COALESCE(version,1), COALESCE(review_note,''), COALESCE(created_by_code,''),
 			created_at
-		FROM fixed_assets WHERE company_id = $1 ORDER BY asset_code
+		FROM fixed_assets WHERE company_id = $1 ORDER BY asset_code LIMIT 500
 	`, pgCompanyID(companyID))
 	if err != nil {
 		return nil, fmt.Errorf("list fixed_assets: %w", err)
@@ -809,7 +809,7 @@ func (r *PostgresSubledgerOpsRepo) ListDepreciationEntries(ctx context.Context, 
 		args = append(args, fixedAssetID)
 		query += fmt.Sprintf(` AND fixed_asset_id = $%d`, len(args))
 	}
-	query += ` ORDER BY depreciation_date DESC`
+	query += ` ORDER BY depreciation_date DESC LIMIT 500`
 
 	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {

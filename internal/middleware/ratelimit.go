@@ -3,9 +3,12 @@ package middleware
 import (
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"backend/internal/models"
 )
 
 // OTPRateLimiter enforces thread-safe sliding-window limits per IP and per email
@@ -118,4 +121,28 @@ func ExtractClientIP(r *http.Request) string {
 		return host
 	}
 	return strings.TrimSpace(r.RemoteAddr)
+}
+
+// RateLimitMiddleware applies a per-IP sliding-window limit to sensitive routes.
+func RateLimitMiddleware(limiter *OTPRateLimiter, keyPrefix string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if limiter == nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			ip := ExtractClientIP(r)
+			key := keyPrefix + ":" + ip
+			if allowed, retryAfter := limiter.Allow(key); !allowed {
+				w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+				models.WriteJSON(w, http.StatusTooManyRequests, models.APIResponse{
+					Success: false,
+					Code:    "RATE_LIMITED",
+					Error:   "terlalu banyak permintaan, silakan coba beberapa saat lagi",
+				})
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }

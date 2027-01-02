@@ -16,6 +16,7 @@ import (
 	"backend/internal/config"
 	"backend/internal/controllers"
 	"backend/internal/middleware"
+	"backend/internal/models"
 	"backend/internal/repositories"
 	"backend/internal/routes"
 	"backend/internal/services"
@@ -45,7 +46,8 @@ func main() {
 	emailService := services.NewEmailService(cfg.ResendAPIKey, cfg.ResendFromEmail, cfg.AppEnv)
 	memberCache := middleware.NewMemberCache(cfg.MemberCacheTTL)
 
-	initCtx := context.Background()
+	initCtx, initCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer initCancel()
 
 	// Optional live Supabase PostgreSQL pool
 	var dbPool *pgxpool.Pool
@@ -177,10 +179,23 @@ func main() {
 		provider = "gemini"
 	}
 	aiSettingsCtrl.SetProvider(provider, geminiClient.Model)
+	aiSettingsCtrl.SetAllowLocalURLs(cfg.AIAllowLocalURLs)
+	if cfg.AIKeyEncryptionKey != "" {
+		encKey, keyErr := ai.ParseEncryptionKey(cfg.AIKeyEncryptionKey)
+		if keyErr != nil {
+			log.Printf("warning: invalid AI_KEY_ENCRYPTION_KEY: %v", keyErr)
+		} else {
+			aiSettingsCtrl.SetEncryptionKey(encKey)
+		}
+	} else {
+		log.Println("warning: AI_KEY_ENCRYPTION_KEY is not set; saving BYOK AI keys will fail until configured")
+	}
 	forecastCtrl := controllers.NewForecastController(rules, cfg.AIModel, geminiClient, forecastStore)
 	if memberRepo != nil {
 		auditCtrl.SetAISettingsStore(memberRepo)
+		auditCtrl.SetAIResolver(aiSettingsCtrl.ResolveCompanyAI)
 		forecastCtrl.SetAISettingsStore(memberRepo)
+		forecastCtrl.SetAIResolver(aiSettingsCtrl.ResolveCompanyAI)
 	}
 	subledgerMasterCtrl := controllers.NewSubledgerMasterController(subledgerMasterStore)
 	subledgerDocCtrl := controllers.NewSubledgerDocController(subledgerDocStore)
@@ -205,6 +220,9 @@ func main() {
 		enterpriseSvc.SetModeStore(repositories.NewPostgresCompanyModeRepo(dbPool))
 	}
 	enterpriseCtrl := controllers.NewEnterpriseController(enterpriseSvc)
+	aiSettingsCtrl.SetModeLookup(func(companyID string) models.OperatingMode {
+		return enterpriseSvc.GetOperatingMode(companyID)
+	})
 	if dbPool != nil {
 		companyRepo := repositories.NewPostgresCompanyRepo(dbPool)
 		auditLogRepo := repositories.NewPostgresAuditLogRepo(dbPool)
@@ -224,15 +242,16 @@ func main() {
 		changeRequestCtrl.SetAuditLogger(auditLogRepo)
 	}
 
-	var agentCtrl *controllers.AgentController
-	if dbPool != nil && memberRepo != nil {
-		agentCtrl = &controllers.AgentController{
-			Agent: &services.AuditAgent{Planner: geminiClient, Journals: journalRepo, Cashflow: cashflowSvc},
-			Runs:  repositories.NewAgentRunRepo(dbPool), Tasks: memberRepo,
-		}
-	}
+ var agentCtrl *controllers.AgentController
+ if dbPool != nil && memberRepo != nil {
+  agentCtrl = &controllers.AgentController{
+   Agent: &services.AuditAgent{Planner: geminiClient, Journals: journalRepo, Cashflow: cashflowSvc},
+   Runs: repositories.NewAgentRunRepo(dbPool), Tasks: memberRepo,
+   AIResolver: aiSettingsCtrl.ResolveCompanyAI, BaseClient: geminiClient,
+  }
+ }
 	handler := routes.NewRouter(routes.Dependencies{
-		AgentController:             agentCtrl,
+  AgentController: agentCtrl,
 		Config:                      cfg,
 		DB:                          dbPool,
 		AIRules:                     rules,
@@ -263,6 +282,10 @@ func main() {
 		Addr:              ":" + cfg.AppPort,
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      90 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	go func() {

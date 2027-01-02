@@ -33,6 +33,7 @@ type ForecastController struct {
 	generator  NarrativeGenerator
 	store      ForecastStore
 	aiSettings AISettingsStore
+	aiResolver CompanyAIResolver
 	auditLog   AuditLogger
 }
 
@@ -54,6 +55,11 @@ func (c *ForecastController) SetAuditLogger(logger AuditLogger) {
 // SetAISettingsStore attaches an optional per-company AI settings store.
 func (c *ForecastController) SetAISettingsStore(store AISettingsStore) {
 	c.aiSettings = store
+}
+
+// SetAIResolver attaches the unified BYOK multi-provider + custom rules resolver.
+func (c *ForecastController) SetAIResolver(resolver CompanyAIResolver) {
+	c.aiResolver = resolver
 }
 
 type createForecastRequest struct {
@@ -136,7 +142,16 @@ func (c *ForecastController) Create1Q(w http.ResponseWriter, r *http.Request) {
 	narrativeText := "Narasi AI tidak tersedia; gunakan angka simulasi deterministik di atas sebagai estimasi."
 	effectiveGenerator := c.generator
 	effectiveSystemRules := c.rules.SystemRules
-	if c.aiSettings != nil {
+	if c.aiResolver != nil {
+		baseClient, _ := c.generator.(*ai.GeminiClient)
+		resolvedClient, resolvedRules := c.aiResolver(r.Context(), ac.CompanyID, baseClient, c.rules)
+		if resolvedClient != nil {
+			effectiveGenerator = resolvedClient
+		}
+		if resolvedRules != nil {
+			effectiveSystemRules = resolvedRules.SystemRules
+		}
+	} else if c.aiSettings != nil {
 		if settings, sErr := c.aiSettings.GetCompanyAISettings(r.Context(), ac.CompanyID); sErr == nil && settings != nil {
 			if active, ok := c.generator.(*ai.GeminiClient); (!ok || !active.External()) && strings.TrimSpace(settings.GeminiAPIKey) != "" {
 				effectiveGenerator = ai.NewGeminiClient(settings.GeminiAPIKey, c.modelName, 45*time.Second, 1)

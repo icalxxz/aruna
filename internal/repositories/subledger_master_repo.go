@@ -31,7 +31,7 @@ func (r *PostgresSubledgerMasterRepo) ListParties(ctx context.Context, companyID
 		query += ` AND party_type = $2`
 		args = append(args, partyType)
 	}
-	query += ` ORDER BY code`
+	query += ` ORDER BY code LIMIT 500`
 	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list parties: %w", err)
@@ -112,7 +112,7 @@ func (r *PostgresSubledgerMasterRepo) ListDimensions(ctx context.Context, compan
 		query += ` AND dimension_type = $2`
 		args = append(args, dimType)
 	}
-	query += ` ORDER BY dimension_type, code`
+	query += ` ORDER BY dimension_type, code LIMIT 500`
 	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list dimensions: %w", err)
@@ -148,7 +148,7 @@ func (r *PostgresSubledgerMasterRepo) CreateDimension(ctx context.Context, d *mo
 func (r *PostgresSubledgerMasterRepo) ListTaxCodes(ctx context.Context, companyID string) ([]models.TaxCode, error) {
 	rows, err := r.pool.Query(ctx, `
 		SELECT id, company_id, code, name, rate_bps, is_inclusive, is_active
-		FROM tax_codes WHERE company_id = $1 ORDER BY code
+		FROM tax_codes WHERE company_id = $1 ORDER BY code LIMIT 500
 	`, pgCompanyID(companyID))
 	if err != nil {
 		return nil, fmt.Errorf("list tax_codes: %w", err)
@@ -193,7 +193,7 @@ func (r *PostgresSubledgerMasterRepo) ListFXRates(ctx context.Context, companyID
 		args = append(args, quoteCurrency)
 		query += fmt.Sprintf(` AND quote_currency = $%d`, len(args))
 	}
-	query += ` ORDER BY effective_date DESC`
+	query += ` ORDER BY effective_date DESC LIMIT 500`
 	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list fx_rates: %w", err)
@@ -234,7 +234,7 @@ func (r *PostgresSubledgerMasterRepo) ListPeriods(ctx context.Context, companyID
 		args = append(args, status)
 		query += fmt.Sprintf(` AND status = $%d`, len(args))
 	}
-	query += ` ORDER BY start_date DESC, name ASC`
+	query += ` ORDER BY start_date DESC, name ASC LIMIT 500`
 
 	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
@@ -339,7 +339,7 @@ func (r *PostgresSubledgerMasterRepo) ListAccounts(ctx context.Context, companyI
 	if activeOnly {
 		query += ` AND is_active = TRUE`
 	}
-	query += ` ORDER BY code ASC`
+	query += ` ORDER BY code ASC LIMIT 500`
 
 	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {

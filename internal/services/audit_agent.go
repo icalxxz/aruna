@@ -136,17 +136,17 @@ func (a *AuditAgent) Run(ctx context.Context, company, period, goal string) (*Ag
 			}
 			run.Proposal = &AgentProposal{Title: title, Reason: reason}
 			run.Status = "pending_review"
-			run.Steps = append(run.Steps, AgentStep{call.Name, "Usulan menunggu keputusan reviewer"})
+			run.Steps = append(run.Steps, AgentStep{Tool: call.Name, Result: "Usulan menunggu keputusan reviewer"})
 			return run, nil
 		case "finish":
 			run.Status = "completed"
-			run.Steps = append(run.Steps, AgentStep{call.Name, "Selesai tanpa usulan"})
+			run.Steps = append(run.Steps, AgentStep{Tool: call.Name, Result: "Selesai tanpa usulan"})
 			return run, nil
 		default:
 			return nil, fmt.Errorf("alat tidak dikenal")
 		}
 		done[call.Name] = true
-		run.Steps = append(run.Steps, AgentStep{call.Name, result})
+		run.Steps = append(run.Steps, AgentStep{Tool: call.Name, Result: result})
 	}
 	return nil, fmt.Errorf("batas langkah agen tercapai")
 }
