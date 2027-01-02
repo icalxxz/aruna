@@ -282,3 +282,46 @@ func (s *EmailService) SendOTPEmail(ctx context.Context, req OTPEmailRequest) (s
 		HTMLBody:       htmlBody,
 	})
 }
+
+// ModeChangeOTPEmailRequest holds parameters for sending a 5-digit OTP to confirm an operating mode change.
+type ModeChangeOTPEmailRequest struct {
+	RequestID      string
+	ResendCount    int
+	RecipientEmail string
+	FromMode       string
+	ToMode         string
+	OTPCode        string
+	TTLMinutes     int
+}
+
+// SendModeChangeOTPEmail sends a single-recipient 5-digit OTP email for single_admin_otp mode changes.
+func (s *EmailService) SendModeChangeOTPEmail(ctx context.Context, req ModeChangeOTPEmailRequest) (string, error) {
+	if strings.TrimSpace(req.RequestID) == "" {
+		return "", fmt.Errorf("request_id cannot be empty")
+	}
+	if strings.TrimSpace(req.OTPCode) == "" {
+		return "", fmt.Errorf("otp code cannot be empty")
+	}
+	ttlMinutes := req.TTLMinutes
+	if ttlMinutes <= 0 {
+		ttlMinutes = 5
+	}
+	fromLabel := html.EscapeString(strings.ToUpper(strings.TrimSpace(req.FromMode)))
+	toLabel := html.EscapeString(strings.ToUpper(strings.TrimSpace(req.ToMode)))
+	subject := fmt.Sprintf("[aruna] OTP Perubahan Mode Operasi (%s → %s)", strings.ToUpper(req.FromMode), strings.ToUpper(req.ToMode))
+	htmlBody := fmt.Sprintf(
+		"<p>Halo Admin/Owner,</p>"+
+			"<p>Anda mengajukan perubahan mode operasi perusahaan dari <strong>%s</strong> ke <strong>%s</strong>.</p>"+
+			"<p>Masukkan kode OTP 5-digit berikut untuk mengonfirmasi dan menerapkan perubahan:</p>"+
+			"<p style=\"font-size:24px;font-weight:700;letter-spacing:6px;margin:16px 0;\"><code>%s</code></p>"+
+			"<p>Kode ini berlaku selama <strong>%d menit</strong> dan hanya dapat digunakan satu kali.</p>"+
+			"<p>Jika Anda tidak mengajukan perubahan ini, segera batalkan permintaan di menu Persetujuan Mode.</p>",
+		fromLabel, toLabel, html.EscapeString(req.OTPCode), ttlMinutes,
+	)
+	return s.SendEventEmail(ctx, EventEmailRequest{
+		IdempotencyKey: fmt.Sprintf("aruna-mode-otp/%s/%d", req.RequestID, req.ResendCount),
+		RecipientEmail: req.RecipientEmail,
+		Subject:        subject,
+		HTMLBody:       htmlBody,
+	})
+}

@@ -220,6 +220,16 @@ func main() {
 		enterpriseSvc.SetModeStore(repositories.NewPostgresCompanyModeRepo(dbPool))
 	}
 	enterpriseCtrl := controllers.NewEnterpriseController(enterpriseSvc)
+	var modeApprovalStore services.ModeApprovalStore
+	if dbPool != nil {
+		modeApprovalStore = repositories.NewPostgresModeApprovalRepo(dbPool)
+	}
+	var modeMemberLister services.CompanyMemberLister
+	if memberRepo != nil {
+		modeMemberLister = memberRepo
+	}
+	modeApprovalSvc := services.NewModeApprovalService(modeApprovalStore, modeMemberLister, enterpriseSvc, emailService, otpSecret)
+	modeApprovalCtrl := controllers.NewModeApprovalController(modeApprovalSvc)
 	aiSettingsCtrl.SetModeLookup(func(companyID string) models.OperatingMode {
 		return enterpriseSvc.GetOperatingMode(companyID)
 	})
@@ -276,6 +286,7 @@ func main() {
 		SubledgerWorkflowController: subledgerWorkflowCtrl,
 		ChangeRequestController:     changeRequestCtrl,
 		EnterpriseController:        enterpriseCtrl,
+		ModeApprovalController:      modeApprovalCtrl,
 	})
 
 	srv := &http.Server{

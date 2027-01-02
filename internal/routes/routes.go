@@ -3,6 +3,7 @@ package routes
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -42,6 +43,7 @@ type Dependencies struct {
 	SubledgerWorkflowController *controllers.SubledgerWorkflowController
 	ChangeRequestController     *controllers.ChangeRequestController
 	EnterpriseController        *controllers.EnterpriseController
+	ModeApprovalController      *controllers.ModeApprovalController
 }
 
 // NewRouter registers health, status, and foundational /api/v1 endpoints.
@@ -122,6 +124,30 @@ func NewRouter(deps Dependencies) http.Handler {
 	// Helper to protect admin-only routes with FirebaseAuth + RequireRoles(admin)
 	adminOnly := func(h http.HandlerFunc) http.Handler {
 		return middleware.FirebaseAuth(deps.Verifier)(middleware.RequireRoles(models.RoleAdmin)(h))
+	}
+
+	// Helper to protect operating mode approval routes: allows active admin, owner, or main_admin
+	// so owner/main_admin accounts are validated in ModeApprovalService rather than rejected early by role-only guard.
+	modeApprovalAccess := func(h http.HandlerFunc) http.Handler {
+		return middleware.FirebaseAuth(deps.Verifier)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ac, ok := middleware.GetAuthContext(r.Context())
+			if !ok {
+				models.WriteJSON(w, http.StatusUnauthorized, models.APIResponse{Success: false, Error: "unauthorized"})
+				return
+			}
+			scope := strings.ToLower(strings.TrimSpace(ac.RoleScope))
+			isAllowed := ac.Status == models.MemberStatusActive &&
+				(ac.Role == models.RoleAdmin || scope == models.RoleScopeOwner || scope == models.RoleScopeMainAdmin)
+			if !isAllowed {
+				models.WriteJSON(w, http.StatusForbidden, models.APIResponse{
+					Success: false,
+					Code:    "FORBIDDEN",
+					Error:   "hanya admin/owner aktif yang dapat mengelola perubahan mode",
+				})
+				return
+			}
+			h(w, r)
+		}))
 	}
 
 	// Sliding-window rate limiters for auth onboarding and heavy AI/mutation endpoints
@@ -390,7 +416,14 @@ func NewRouter(deps Dependencies) http.Handler {
 	// Enterprise Expansion v2.0 (Operating Mode, Delegated RBAC Queue, Checklists, AI Tracer & Executive Dashboard)
 	if deps.EnterpriseController != nil {
 		mux.Handle("GET /api/v1/companies/{id}/mode", withRoles(deps.EnterpriseController.GetMode, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff, models.RoleExecutive))
-		mux.Handle("PATCH /api/v1/companies/{id}/mode", adminOnly(deps.EnterpriseController.SwitchMode))
+		// Direct mode switching is locked to prevent bypassing OTP / Dual Approval (SoD) workflow.
+		mux.Handle("PATCH /api/v1/companies/{id}/mode", modeApprovalAccess(func(w http.ResponseWriter, r *http.Request) {
+			models.WriteJSON(w, http.StatusConflict, models.APIResponse{
+				Success: false,
+				Code:    "MODE_APPROVAL_REQUIRED",
+				Error:   "perubahan mode langsung dinonaktifkan; ajukan melalui POST /api/v1/companies/{id}/mode/requests",
+			})
+		}))
 
 		mux.Handle("POST /api/v1/rbac/requests", withRoles(deps.EnterpriseController.SubmitRBACRequest, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
 		mux.Handle("GET /api/v1/rbac/requests", withRoles(deps.EnterpriseController.ListRBACRequests, models.RoleAdmin, models.RoleSupervisor, models.RoleStaff))
@@ -408,6 +441,17 @@ func NewRouter(deps Dependencies) http.Handler {
 		mux.Handle("POST /api/v1/ai-traces/findings/{id}/review", withRoles(deps.EnterpriseController.ReviewAIFinding, models.RoleAdmin, models.RoleSupervisor))
 
 		mux.Handle("GET /api/v1/executive/dashboard", withRoles(deps.EnterpriseController.GetExecutiveDashboard, models.RoleAdmin, models.RoleSupervisor, models.RoleExecutive))
+	}
+
+	// Operating Mode Change Approval Workflow (single_admin_otp & dual_approval SoD)
+	if deps.ModeApprovalController != nil {
+		mux.Handle("POST /api/v1/companies/{id}/mode/requests", modeApprovalAccess(deps.ModeApprovalController.CreateRequest))
+		mux.Handle("GET /api/v1/companies/{id}/mode/requests", modeApprovalAccess(deps.ModeApprovalController.ListRequests))
+		mux.Handle("POST /api/v1/companies/{id}/mode/requests/{reqId}/verify-otp", modeApprovalAccess(deps.ModeApprovalController.VerifyOTP))
+		mux.Handle("POST /api/v1/companies/{id}/mode/requests/{reqId}/resend-otp", modeApprovalAccess(deps.ModeApprovalController.ResendOTP))
+		mux.Handle("POST /api/v1/companies/{id}/mode/requests/{reqId}/approve", modeApprovalAccess(deps.ModeApprovalController.Approve))
+		mux.Handle("POST /api/v1/companies/{id}/mode/requests/{reqId}/reject", modeApprovalAccess(deps.ModeApprovalController.Reject))
+		mux.Handle("POST /api/v1/companies/{id}/mode/requests/{reqId}/cancel", modeApprovalAccess(deps.ModeApprovalController.Cancel))
 	}
 
 	var corsHandler func(http.Handler) http.Handler
